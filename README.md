@@ -96,7 +96,7 @@ docs/                   开发与维护文档、第三方组件说明
 - 产物：`app/build/outputs/apk/release/app-arm64-v8a-release.apk`（splits 单 ABI，文件名自带 `arm64-v8a`）
 - `local.properties` 里的 `sdk.dir` 由本机生成，不入库
 - release 目前复用 debug 签名，便于覆盖安装试用；对外分发前必须换成自己的签名，并把 keystore 放在仓库外
-- 仓库不提交 APK 二进制（GeckoView 版本约 76 MB）；如需备份小体积包，按 `.gitignore` 预留在 `artifacts/webview-only/WebGalBox-webview.apk`
+- 仓库不提交 APK 二进制（GeckoView 版本约 76 MB）；小体积「系统 WebView 备份包」（约 2.7 MB）以 Release 附件发布：https://github.com/Yunzhi555/WebGalBox/releases
 
 ## 升级自带内核
 
