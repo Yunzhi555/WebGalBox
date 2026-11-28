@@ -1,0 +1,123 @@
+# WebGalBox
+
+把手机里**已解压的网页 Galgame 文件夹**直接跑起来的 Android 应用。
+
+- 双内核：A = 系统 Chromium WebView（Android System WebView），B = 随包分发的 GeckoView（版本固定）
+- 本地 HTTP 托管：每个游戏一个固定 `127.0.0.1` 端口，`localStorage` 的 origin 稳定
+- 存档落在应用私有目录，换内核、覆盖安装 APK 都还在，可导出备份
+- 汉化由本地服务在 HTML `<head>` 注入脚本完成，两种内核表现一致，游戏文件零改动
+- 只做显示层替换：不改游戏逻辑、不写回游戏目录
+
+当前版本：`2.0`（versionCode 2），`applicationId com.zansh.webgal`，仅 `arm64-v8a`，`minSdk 26`。
+
+## 定位与边界
+
+**做什么**
+
+- 运行手机上已解压的、以 `index.html` 为入口的网页 Gal（RPG Maker MV/MZ 导出、TyranoScript 网页版、自研 HTML 视觉小说等）
+- 用成熟的文件选择器指定游戏目录或直接选中入口 html，游戏本体不复制、不修改
+- 导入 MTool 格式的翻译 json，叠加、启停、热切换
+
+**不做什么**
+
+- 不碰 `exe` / `app.asar` / Winlator / 模拟器 / 打包工具，不做 Windows 游戏兼容层
+- 不修改游戏文件，不破解、不整合游戏资源
+- 不联网下载游戏，不做云存档；存档只在本机应用私有目录与应用内导出
+- 不提供 x86 / armeabi-v7a 构建
+
+## 双内核
+
+| | 模式 A | 模式 B |
+|---|---|---|
+| 内核 | 系统 WebView（Android System WebView，本身即 Chromium） | 自带 GeckoView `128.0.20240725162350` |
+| 升级方式 | 跟随系统 WebView 更新；应用内提供检查/引导入口 | **只能覆盖安装携带新 GeckoView 的 APK** |
+| 体积 | 不增加 APK 体积 | APK 约 76 MB（单 ABI） |
+| 选择 | 首页「内核 / 更新」内切换，对每个游戏全局生效 | 同左 |
+
+硬约束（改代码时别破坏）：
+
+1. 两种模式必须在**同一个 `applicationId`、同一签名**下分发。拆成两个包名会得到两个 `filesDir`，覆盖安装时存档全部丢失。
+2. 自带内核不做 App 内热替换，也不提供假的「立即更新」按钮；升级 = 安装新版 APK。
+3. 汉化注入走服务端 HTML 改写，不依赖任何客户端的 JS 求值 API，保证两内核等价。
+
+## 存档机制
+
+| 内容 | 位置 |
+|---|---|
+| 游戏库 | `filesDir/games.json`（每条含 `rootPath`、`entryPath`、固定 `port`） |
+| 存档镜像 | `filesDir/saves/<gameId>.json`，内含 `{"t": 时间戳, "ls": {localStorage 键值}}` |
+| 读取/写入 | `GET/POST http://127.0.0.1:<port>/__tr/state` |
+
+- 端口按 `rootPath + entryPath` 的哈希固定到 `8800–8979`，库内自动避让冲突；同一游戏每次都是同一 origin，`localStorage` 才认得出旧档。
+- `inject.js` 在页面 `<head>` 最先同步拉取一次存档，早于游戏脚本启动；之后每 10 秒、`visibilitychange`、`pagehide` 时把 `localStorage` 快照 POST 回服务端，写盘采用临时文件 + rename。
+- 切后台由内核生命周期触发落盘；覆盖安装 APK 不清 `filesDir`，所以升级内核后存档仍在。
+- 应用内可导出该游戏的存档 JSON 备份。
+
+## 汉化机制
+
+- `GameServer` 只对 HTML 响应做注入：在 `<head>` 后插入 `<script src="/__tr/inject.js"></script>`；没有 `<head>` 时退回 `<html>` 或文档开头。文件本身不落盘修改。
+- `inject.js` 拉取 `/__tr/dict.json`（合并后的词典），替换 DOM 文本、`title/placeholder/alt/aria-label` 等属性，并 hook Canvas 的 `fillText / strokeText / measureText`，覆盖把对白画进 canvas 的引擎。
+- 每个文本节点记录首次原文，关闭汉化可完整还原；`/__tr/version` 每 3 秒轮询一次，改词典无需重启页面。
+- 词典来源是 MTool 导出的翻译 json：字段 `src` / `dst` / `regex` / `case_sensitive`。导入时规范化为 JSONL（`["src","dst",flags]`，bit0 = regex，bit1 = 大小写不敏感），多份叠加按导入顺序后者覆盖前者，长句优先匹配。
+- 只做显示层替换：不改游戏本体、不替换存档中的键值、不改游戏资源。
+
+## 目录结构
+
+```
+app/src/main/java/com/zansh/webgal/
+├── ui/          MainActivity（游戏库/添加/菜单）
+│                GameActivity（双内核容器、菜单、自检、导出）
+│                KernelActivity（模式切换、WebView 版本与更新入口）
+│                PackActivity（汉化包管理）、FileToolsActivity（文件工具）
+├── web/         GameEngine（抽象）、WebViewEngine（模式 A）、GeckoEngine（模式 B）
+├── http/        GameServer（本地 HTTP：MIME/Range/注入/存档接口）、Mime
+├── data/        GameStore、StateStore、PackStore、EnginePrefs
+├── model/       Game、Pack
+└── util/        FileOps、FilePickerSupport
+
+app/src/main/assets/
+├── tr/inject.js        注入脚本（存档同步 + 显示层汉化 + 词典版本轮询）
+└── selftest.html       内核自检页（Range / 存档接口 / 音频视频 seek / 全屏）
+
+app/src/main/res/       紫色主题、图标（drawable-nodpi/ic_launcher_art.png 为自适应图标背景层）
+docs/                   开发与维护文档、第三方组件说明
+```
+
+## 构建
+
+环境：JDK 17、Gradle 8.7（wrapper）、AGP 8.5.2、`compileSdk 34`、`minSdk 26`、`targetSdk 34`。
+
+```bash
+# 首次构建会下载 GeckoView（约 262 MB）
+./gradlew :app:assembleDebug
+./gradlew :app:assembleRelease
+```
+
+- 产物：`app/build/outputs/apk/release/app-arm64-v8a-release.apk`（splits 单 ABI，文件名自带 `arm64-v8a`）
+- `local.properties` 里的 `sdk.dir` 由本机生成，不入库
+- release 目前复用 debug 签名，便于覆盖安装试用；对外分发前必须换成自己的签名，并把 keystore 放在仓库外
+- 仓库不提交 APK 二进制（GeckoView 版本约 76 MB）；如需备份小体积包，按 `.gitignore` 预留在 `artifacts/webview-only/WebGalBox-webview.apk`
+
+## 升级自带内核
+
+1. 修改 `app/build.gradle`：`org.mozilla.geckoview:geckoview:<新版本>`，并同步 `buildConfigField "GECKOVIEW_VERSION"`。
+2. 提升 `versionCode` / `versionName`。
+3. 编译 release，**用同一签名**覆盖安装到旧版本之上。
+4. 打开游戏确认存档仍在（所有存档都在 `filesDir`，未清数据即继承）。
+
+版本固定是刻意设计：内核随包分发，玩家看到的行为可复现；不做运行时热替换。
+
+## 验收清单
+
+- [ ] 覆盖安装新版 APK 后，打开游戏存档还在
+- [ ] 在 A/B 间切换内核并重开游戏，存档还在（两个方向都测）
+- [ ] 导入新词典后不重启页面，3–5 秒内生效；关闭汉化可还原原文
+- [ ] Gecko 模式下音频/视频可拖动（Range 206）、全屏可进入退出
+- [ ] 系统 WebView 模式同样通过 `/__tr/selftest` 自检
+- [ ] 首页 FilePicker 能选中文件夹，也能直接选中入口 html
+- [ ] APK 仅含 `lib/arm64-v8a/`，无其他 ABI
+
+## 文档
+
+- [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)：加功能、换内核版本该动哪些文件
+- [docs/THIRD_PARTY.md](docs/THIRD_PARTY.md)：开源组件与协议标注
