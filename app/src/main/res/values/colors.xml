@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg">#0D0A17</color>
+    <color name="surface">#171027</color>
+    <color name="surface_alt">#201634</color>
+    <color name="stroke">#2F2347</color>
+    <color name="text_primary">#F4F1FB</color>
+    <color name="text_secondary">#A99FC4</color>
+    <color name="text_tertiary">#7C7296</color>
+    <color name="accent">#8B5CF6</color>
+    <color name="accent_soft">#338B5CF6</color>
+    <color name="black">#000000</color>
+    <color name="white">#FFFFFF</color>
+</resources>

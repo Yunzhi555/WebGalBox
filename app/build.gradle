@@ -1,0 +1,80 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.zansh.webgal'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId "com.zansh.webgal"
+        minSdk 26
+        targetSdk 34
+        versionCode 2
+        versionName "2.0"
+
+        buildConfigField "String", "GECKOVIEW_VERSION", '"128.0.20240725162350"'
+    }
+
+    // 单 ABI 分包：产物名会带 arm64-v8a
+    splits {
+        abi {
+            enable true
+            reset()
+            include 'arm64-v8a'
+            universalApk false
+        }
+    }
+
+    buildTypes {
+        debug {
+            minifyEnabled false
+        }
+        release {
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            // 使用 debug 签名，便于直接覆盖安装试用
+            signingConfig signingConfigs.debug
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    packaging {
+        jniLibs {
+            // GeckoView 需要从 APK 解压原生库
+            useLegacyPackaging true
+        }
+        resources {
+            excludes += ['META-INF/AL2.0', 'META-INF/LGPL2.1', 'META-INF/DEPENDENCIES']
+        }
+    }
+
+    lint {
+        abortOnError false
+    }
+}
+
+configurations.all {
+    // kotlin-stdlib 1.8+ 已包含 jdk7/jdk8 的内容，去掉空壳模块避免重复类
+    exclude group: 'org.jetbrains.kotlin', module: 'kotlin-stdlib-jdk7'
+    exclude group: 'org.jetbrains.kotlin', module: 'kotlin-stdlib-jdk8'
+}
+
+dependencies {
+    implementation 'androidx.appcompat:appcompat:1.7.0'
+    implementation 'androidx.core:core:1.13.1'
+
+    // 模式 B：自带 GeckoView（固定版本、随包分发）
+    implementation 'org.mozilla.geckoview:geckoview:128.0.20240725162350'
+
+    // 文件选择：现成的 FilePicker 库（Maven Central，9.2.5 兼容 compileSdk 34）
+    implementation 'io.github.tutorialsandroid:filepicker:9.2.5'
+}

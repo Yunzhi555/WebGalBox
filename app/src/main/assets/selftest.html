@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>内核自检</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body { margin: 0; padding: 16px 16px 40px; background: #0b0d11; color: #f2f4f8;
+         font-family: -apple-system, "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; font-size: 14px; }
+  h1 { font-size: 19px; margin: 4px 0 8px; }
+  p.hint { color: #9aa3b2; font-size: 12.5px; line-height: 1.7; margin: 0 0 14px; }
+  .card { background: #14171d; border-radius: 14px; padding: 14px; margin-bottom: 12px; }
+  .card h2 { font-size: 14px; margin: 0 0 8px; color: #8b5cf6; }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; }
+  button { flex: 1 1 45%; min-height: 44px; border: 0; border-radius: 11px; background: #232834;
+           color: #f2f4f8; font-size: 14px; }
+  button.primary { background: #8b5cf6; color: #fff; font-weight: 600; }
+  #log { margin-top: 8px; font-size: 12.5px; line-height: 1.8; color: #c7ced9; white-space: pre-wrap;
+          word-break: break-all; }
+  .pass { color: #57d98a; }
+  .fail { color: #ff6b6b; }
+  .skip { color: #e0b45c; }
+  #fsBox { position: fixed; inset: 0; background: #000; color: #fff; display: none;
+           align-items: center; justify-content: center; font-size: 22px; z-index: 9999; }
+  video { width: 100%; border-radius: 10px; background: #000; margin-top: 10px; }
+</style>
+</head>
+<body>
+<h1>内核自检</h1>
+<p class="hint">用于确认当前内核（系统 WebView / 自带 GeckoView）的本地托管、存档、Range 拖动与全屏能力。
+音视频需要点按钮后才会开始，避免自动播放限制。</p>
+
+<div class="card">
+  <h2>基础能力</h2>
+  <div class="row">
+    <button class="primary" id="btnBase">运行基础检测</button>
+    <button id="btnAV">音视频拖动测试</button>
+  </div>
+  <div class="row" style="margin-top:10px">
+    <button id="btnFs">全屏测试</button>
+    <button id="btnState">存档接口测试</button>
+  </div>
+  <div id="log">尚未运行。</div>
+</div>
+
+<div class="card">
+  <h2>预览</h2>
+  <video id="video" playsinline controls></video>
+</div>
+
+<div id="fsBox">全屏中，点任意位置退出</div>
+
+<script>
+(function () {
+  var logEl = document.getElementById('log');
+  var lines = [];
+
+  function clearLog() { lines = []; logEl.textContent = ''; }
+  function line(ok, text) {
+    var cls = ok === true ? 'pass' : (ok === false ? 'fail' : 'skip');
+    var mark = ok === true ? 'PASS' : (ok === false ? 'FAIL' : 'SKIP');
+    lines.push('<span class="' + cls + '">[' + mark + ']</span> ' + text);
+    logEl.innerHTML = lines.join('\n');
+  }
+  function esc(s) {
+    return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+
+  function ua() {
+    return navigator.userAgent || '';
+  }
+
+  function engineName() {
+    var u = ua();
+    if (/GeckoView|Gecko\/|Firefox/i.test(u)) return 'GeckoView / Gecko';
+    if (/Chrome|Chromium/i.test(u)) return 'Chromium / System WebView';
+    return '未知';
+  }
+
+  // ---------------------------------------------------------- 基础检测
+
+  function testLocalStorage() {
+    try {
+      var k = '__selftest_' + Date.now();
+      localStorage.setItem(k, 'ok');
+      var v = localStorage.getItem(k);
+      localStorage.removeItem(k);
+      line(v === 'ok', 'localStorage 读写');
+    } catch (e) {
+      line(false, 'localStorage 读写：' + e);
+    }
+  }
+
+  function testRange() {
+    return fetch('/__tr/selftest.bin', {headers: {'Range': 'bytes=100-199'}, cache: 'no-store'})
+      .then(function (r) {
+        var ok = r.status === 206;
+        line(ok, 'Range 请求返回 HTTP ' + r.status + '（期望 206）');
+        return r.arrayBuffer();
+      })
+      .then(function (buf) {
+        line(buf.byteLength === 100, 'Range 响应长度 ' + buf.byteLength + ' 字节（期望 100）');
+      })
+      .catch(function (e) {
+        line(false, 'Range 请求失败：' + e);
+      });
+  }
+
+  function testState() {
+    try {
+      var x = new XMLHttpRequest();
+      x.open('GET', '/__tr/state?ts=' + Date.now(), false);
+      x.send(null);
+      var ok = x.status === 200 && x.responseText && x.responseText.indexOf('"ls"') >= 0;
+      line(ok, '存档接口 GET /__tr/state -> ' + x.status);
+      var body = JSON.stringify({t: Date.now(), ls: {'__selftest': '1'}});
+      var y = new XMLHttpRequest();
+      y.open('POST', '/__tr/state', false);
+      y.setRequestHeader('Content-Type', 'text/plain;charset=UTF-8');
+      y.send(body);
+      line(y.status === 200, '存档接口 POST /__tr/state -> ' + y.status);
+    } catch (e) {
+      line(false, '存档接口异常：' + e);
+    }
+  }
+
+  function base() {
+    clearLog();
+    line(null, '引擎：' + engineName());
+    line(null, 'UA：' + esc(ua()));
+    testLocalStorage();
+    testRange();
+    testState();
+  }
+
+  // ---------------------------------------------------------- 音频 WAV + seek
+
+  function makeWav(seconds, freq) {
+    var rate = 44100;
+    var n = Math.floor(rate * seconds);
+    var dataSize = n * 2;
+    var buf = new ArrayBuffer(44 + dataSize);
+    var v = new DataView(buf);
+    function w(off, s) { for (var i = 0; i < s.length; i++) v.setUint8(off + i, s.charCodeAt(i)); }
+    w(0, 'RIFF'); v.setUint32(4, 36 + dataSize, true); w(8, 'WAVE');
+    w(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+    v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true);
+    v.setUint16(34, 16, true); w(36, 'data'); v.setUint32(40, dataSize, true);
+    for (var i = 0; i < n; i++) {
+      var s = Math.sin(2 * Math.PI * freq * i / rate) * 0.25;
+      v.setInt16(44 + i * 2, s * 32767, true);
+    }
+    var blob = new Blob([buf], {type: 'audio/wav'});
+    return URL.createObjectURL(blob);
+  }
+
+  function testAudio() {
+    return new Promise(function (resolve) {
+      var audio = new Audio();
+      audio.src = makeWav(2, 440);
+      audio.preload = 'auto';
+      var done = false;
+      function finish(ok, msg) {
+        if (done) return;
+        done = true;
+        line(ok, msg);
+        try { audio.pause(); } catch (e) {}
+        resolve();
+      }
+      audio.addEventListener('error', function () { finish(false, '音频解码失败'); });
+      audio.addEventListener('loadedmetadata', function () {
+        line(true, '音频时长 ' + audio.duration.toFixed(2) + 's');
+        audio.currentTime = 1.0;
+      });
+      audio.addEventListener('seeked', function () {
+        var t = audio.currentTime;
+        finish(Math.abs(t - 1.0) < 0.3, '音频 seek 到 1.0s，实际 ' + t.toFixed(2) + 's');
+      });
+      var p = audio.play();
+      if (p && p.catch) p.catch(function (e) {
+        // 播放被拦截时，seek 仍可验证媒体管线
+        line(null, '自动播放被拦截（' + e.name + '），改为仅验证 seek');
+        audio.currentTime = 1.0;
+      });
+      setTimeout(function () { finish(false, '音频 seek 超时'); }, 6000);
+    });
+  }
+
+  // ---------------------------------------------------------- 视频（MediaRecorder 生成后 seek）
+
+  function testVideo() {
+    var video = document.getElementById('video');
+    if (!window.MediaRecorder) {
+      line(null, 'MediaRecorder 不可用，跳过视频拖动测试');
+      return Promise.resolve();
+    }
+    return new Promise(function (resolve) {
+      var canvas = document.createElement('canvas');
+      canvas.width = 320; canvas.height = 180;
+      var ctx = canvas.getContext('2d');
+      var stream;
+      try {
+        stream = canvas.captureStream(30);
+      } catch (e) {
+        line(null, 'canvas.captureStream 不可用，跳过视频测试');
+        resolve();
+        return;
+      }
+      var rec;
+      try {
+        rec = new MediaRecorder(stream, {mimeType: 'video/webm'});
+      } catch (e) {
+        try { rec = new MediaRecorder(stream); } catch (e2) {
+          line(null, 'MediaRecorder 初始化失败，跳过视频测试');
+          resolve();
+          return;
+        }
+      }
+      var chunks = [];
+      var done = false;
+      function finish(ok, msg) {
+        if (done) return;
+        done = true;
+        line(ok, msg);
+        resolve();
+      }
+      rec.ondataavailable = function (e) { if (e.data && e.data.size) chunks.push(e.data); };
+      rec.onstop = function () {
+        var blob = new Blob(chunks, {type: rec.mimeType || 'video/webm'});
+        var url = URL.createObjectURL(blob);
+        video.src = url;
+        video.addEventListener('loadedmetadata', function () {
+          video.currentTime = Math.min(1.0, video.duration / 2);
+        }, {once: true});
+        video.addEventListener('seeked', function () {
+          finish(true, '视频 seek 成功，时长 ' + (isFinite(video.duration) ? video.duration.toFixed(2) : '?') + 's');
+        }, {once: true});
+        video.addEventListener('error', function () {
+          finish(false, '生成视频解码失败');
+        }, {once: true});
+        setTimeout(function () { finish(null, '视频 seek 超时（媒体管线可能不支持该容器）'); }, 6000);
+      };
+      var t0 = Date.now();
+      var timer = setInterval(function () {
+        var p = (Date.now() - t0) / 2000;
+        ctx.fillStyle = '#101';
+        ctx.fillRect(0, 0, 320, 180);
+        ctx.fillStyle = '#8b5cf6';
+        ctx.fillRect((p * 320) % 320, 70, 40, 40);
+        if (p >= 1) { clearInterval(timer); rec.stop(); }
+      }, 33);
+      rec.start();
+      line(null, '正在生成 2 秒测试视频…');
+    });
+  }
+
+  function av() {
+    clearLog();
+    line(null, '引擎：' + engineName());
+    testAudio().then(testVideo);
+  }
+
+  // ---------------------------------------------------------- 全屏
+
+  function fullscreenTest() {
+    var box = document.getElementById('fsBox');
+    box.style.display = 'flex';
+    function exit() {
+      box.style.display = 'none';
+      box.removeEventListener('click', exit);
+      if (document.exitFullscreen && document.fullscreenElement) {
+        document.exitFullscreen().catch(function () {});
+      }
+    }
+    box.addEventListener('click', exit);
+    var el = document.documentElement;
+    if (el.requestFullscreen) {
+      el.requestFullscreen().then(function () {
+        line(true, 'requestFullscreen 成功');
+      }).catch(function (e) {
+        line(null, 'requestFullscreen 被拒绝：' + e.name);
+      });
+    } else {
+      line(null, '内核不支持 requestFullscreen');
+    }
+  }
+
+  document.getElementById('btnBase').addEventListener('click', base);
+  document.getElementById('btnAV').addEventListener('click', av);
+  document.getElementById('btnState').addEventListener('click', function () { clearLog(); testState(); });
+  document.getElementById('btnFs').addEventListener('click', fullscreenTest);
+})();
+</script>
+</body>
+</html>
