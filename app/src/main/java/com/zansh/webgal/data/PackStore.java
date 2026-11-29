@@ -4,18 +4,18 @@ import android.content.ContentResolver;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.net.Uri;
-import android.util.JsonReader;
-import android.util.JsonToken;
 import android.util.Log;
 
 import com.zansh.webgal.model.Pack;
 
 import org.json.JSONArray;
+import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -23,12 +23,12 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
-import java.io.PushbackInputStream;
 import java.io.RandomAccessFile;
 import java.io.Writer;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
@@ -192,42 +192,26 @@ public class PackStore {
     // ---------------------------------------------------------------- 导入
 
     /**
-     * 解析 MTool 格式的翻译 json（数组，元素含 src/dst/regex/case_sensitive）。
-     * 阻塞调用，请在后台线程执行。
+     * 解析翻译 json 并归一化为 src/dst 条目。支持：
+     * 数组条目、任意层包装数组、{"原文":"译文"} 字典、字段别名；
+     * 容忍 UTF-8 BOM、UTF-16、首尾空白。阻塞调用，请在后台线程执行。
      */
     public Pack importPack(ContentResolver cr, Uri uri, String displayName) throws IOException {
         String id = UUID.randomUUID().toString();
         File tmp = new File(dir, id + ".jsonl.tmp");
         File target = packFile(id);
-        int count = 0;
-        long bytes = 0;
-        Charset charset = StandardCharsets.UTF_8;
+        int count;
+        long bytes;
 
         InputStream raw = cr.openInputStream(uri);
         if (raw == null) throw new IOException("无法读取所选文件");
-        PushbackInputStream in = new PushbackInputStream(new BufferedInputStream(raw, 256 * 1024), 4);
         try {
-            byte[] head = new byte[4];
-            int read = in.read(head, 0, 4);
-            if (read >= 2 && (head[0] & 0xFF) == 0xFF && (head[1] & 0xFF) == 0xFE) {
-                charset = StandardCharsets.UTF_16LE;
-                if (read > 2) in.unread(head, 2, read - 2);
-            } else if (read >= 2 && (head[0] & 0xFF) == 0xFE && (head[1] & 0xFF) == 0xFF) {
-                charset = StandardCharsets.UTF_16BE;
-                if (read > 2) in.unread(head, 2, read - 2);
-            } else if (read >= 3 && (head[0] & 0xFF) == 0xEF && (head[1] & 0xFF) == 0xBB && (head[2] & 0xFF) == 0xBF) {
-                if (read > 3) in.unread(head, 3, read - 3);
-            } else {
-                if (read > 0) in.unread(head, 0, read);
-            }
-
-            JsonReader reader = new JsonReader(new InputStreamReader(in, charset));
-            reader.setLenient(true);
+            String text = readText(new BufferedInputStream(raw, 256 * 1024));
 
             FileOutputStream fos = new FileOutputStream(tmp);
             Writer w = new OutputStreamWriter(new BufferedOutputStream(fos, 256 * 1024), StandardCharsets.UTF_8);
             try {
-                count = parseRoot(reader, w);
+                count = normalizeAndWrite(text, w);
                 w.flush();
             } finally {
                 try {
@@ -235,18 +219,13 @@ public class PackStore {
                 } catch (IOException ignored) {
                 }
             }
-            if (count == 0) {
-                //noinspection ResultOfMethodCallIgnored
-                tmp.delete();
-                throw new IOException("没有识别到 MTool 翻译条目（需要含 src / dst 字段的数组）");
-            }
             bytes = tmp.length();
             if (!tmp.renameTo(target)) {
                 throw new IOException("保存翻译包失败");
             }
         } finally {
             try {
-                in.close();
+                raw.close();
             } catch (IOException ignored) {
             }
             if (tmp.exists()) //noinspection ResultOfMethodCallIgnored
@@ -278,90 +257,227 @@ public class PackStore {
         return n;
     }
 
-    private int parseRoot(JsonReader reader, Writer out) throws IOException {
-        int count = 0;
-        JsonToken t = reader.peek();
-        if (t == JsonToken.BEGIN_ARRAY) {
-            count = parseArray(reader, out);
-        } else if (t == JsonToken.BEGIN_OBJECT) {
-            // 兼容 { "translations": [...] } 这类包装，也兼容“单个条目就是对象”的写法
-            String src = null;
-            String dst = null;
-            boolean regex = false;
-            boolean caseSensitive = true;
-            boolean sawEntry = false;
+    private static final String[] SRC_KEYS = {"src", "original", "text", "ja", "source"};
+    private static final String[] DST_KEYS = {"dst", "translated", "zh", "target"};
 
-            reader.beginObject();
-            while (reader.hasNext()) {
-                String name = reader.nextName();
-                JsonToken valueType = reader.peek();
-                if (valueType == JsonToken.BEGIN_ARRAY) {
-                    count += parseArray(reader, out);
-                } else if (valueType == JsonToken.BEGIN_OBJECT) {
-                    if (parseEntry(reader, out)) count++;
-                } else if ("src".equals(name)) {
-                    src = readString(reader);
-                    sawEntry = true;
-                } else if ("dst".equals(name)) {
-                    dst = readString(reader);
-                    sawEntry = true;
-                } else if ("regex".equals(name)) {
-                    regex = readBoolean(reader);
-                } else if ("case_sensitive".equals(name)) {
-                    caseSensitive = readBoolean(reader);
-                } else {
-                    reader.skipValue();
+    /**
+     * 把多种翻译文件结构归一化为统一的 src/dst 条目：
+     * 1) [{src,dst}]；2) {data:[...]} / {translations:[...]} 等任意包装数组；
+     * 3) {"原文":"译文"} 键值字典；4) 字段别名 original/text/ja/source、translated/zh/target。
+     */
+    private int normalizeAndWrite(String text, Writer out) throws IOException {
+        if (text.isEmpty()) throw new IOException("文件是空的");
+
+        Object root;
+        char first = text.charAt(0);
+        try {
+            if (first == '[') {
+                root = new JSONArray(text);
+            } else if (first == '{') {
+                root = new JSONObject(text);
+            } else {
+                throw new JSONException("开头不是 { 或 [");
+            }
+        } catch (JSONException e) {
+            String detail = e.getMessage();
+            if (detail == null || detail.trim().isEmpty()) detail = "无法解析";
+            throw new IOException("json 解析失败：" + detail.trim());
+        }
+
+        int count = collect(root, out, true);
+        if (count == 0) {
+            throw new IOException("未识别的翻译格式（读到的是 " + describe(root) + "）");
+        }
+        return count;
+    }
+
+    private int collect(Object node, Writer out, boolean root) throws IOException {
+        if (node instanceof JSONArray) {
+            JSONArray arr = (JSONArray) node;
+            int count = 0;
+            for (int i = 0; i < arr.length(); i++) {
+                Object item = arr.opt(i);
+                if (item instanceof JSONObject) {
+                    int r = writeObjectEntry((JSONObject) item, out);
+                    count += r >= 0 ? r : collect(item, out, false);
+                } else if (item instanceof JSONArray) {
+                    count += collect(item, out, false);
                 }
             }
-            reader.endObject();
-
-            if (sawEntry && writeEntry(src, dst, regex, caseSensitive, out)) count++;
-            if (count == 0) {
-                throw new IOException("不是合法的翻译 json：没有找到 src / dst 条目");
-            }
-        } else {
-            throw new IOException("不是合法的翻译 json：" + t);
+            return count;
         }
-        return count;
+
+        if (node instanceof JSONObject) {
+            JSONObject obj = (JSONObject) node;
+            int r = writeObjectEntry(obj, out);
+            if (r >= 0) return r;
+
+            boolean hasContainer = false;
+            Iterator<String> it = obj.keys();
+            while (it.hasNext()) {
+                Object v = obj.opt(it.next());
+                if (v instanceof JSONArray || v instanceof JSONObject) {
+                    hasContainer = true;
+                    break;
+                }
+            }
+
+            // 字典形态只认顶层：{"原文":"译文"}
+            if (root && !hasContainer) {
+                return writeDict(obj, out);
+            }
+
+            int count = 0;
+            it = obj.keys();
+            while (it.hasNext()) {
+                Object v = obj.opt(it.next());
+                if (v instanceof JSONArray || v instanceof JSONObject) {
+                    count += collect(v, out, false);
+                }
+            }
+            return count;
+        }
+
+        return 0;
     }
 
-    private int parseArray(JsonReader reader, Writer out) throws IOException {
+    /** @return -1 不是条目结构；0 是条目但被跳过（空值/相同/超长）；1 已写入 */
+    private int writeObjectEntry(JSONObject obj, Writer out) throws IOException {
+        String src = firstScalar(obj, SRC_KEYS);
+        String dst = firstScalar(obj, DST_KEYS);
+        if (src == null || dst == null) return -1;
+
+        boolean regex = truthy(obj.opt("regex"));
+        boolean caseSensitive = !obj.has("case_sensitive") || truthy(obj.opt("case_sensitive"));
+        return writeEntry(src, dst, regex, caseSensitive, out) ? 1 : 0;
+    }
+
+    private int writeDict(JSONObject obj, Writer out) throws IOException {
         int count = 0;
-        reader.beginArray();
-        while (reader.hasNext()) {
-            if (reader.peek() == JsonToken.BEGIN_OBJECT) {
-                if (parseEntry(reader, out)) count++;
-            } else {
-                reader.skipValue();
-            }
+        Iterator<String> it = obj.keys();
+        while (it.hasNext()) {
+            String src = it.next();
+            String dst = scalarToString(obj.opt(src));
+            if (dst == null) continue;
+            if (writeEntry(src, dst, false, true, out)) count++;
         }
-        reader.endArray();
         return count;
     }
 
-    private boolean parseEntry(JsonReader reader, Writer out) throws IOException {
-        String src = null;
-        String dst = null;
-        boolean regex = false;
-        boolean caseSensitive = true;
+    private static String firstScalar(JSONObject obj, String[] keys) {
+        for (String k : keys) {
+            if (!obj.has(k)) continue;
+            String v = scalarToString(obj.opt(k));
+            if (v != null) return v;
+        }
+        return null;
+    }
 
-        reader.beginObject();
-        while (reader.hasNext()) {
-            String name = reader.nextName();
-            if ("src".equals(name)) {
-                src = readString(reader);
-            } else if ("dst".equals(name)) {
-                dst = readString(reader);
-            } else if ("regex".equals(name)) {
-                regex = readBoolean(reader);
-            } else if ("case_sensitive".equals(name)) {
-                caseSensitive = readBoolean(reader);
-            } else {
-                reader.skipValue();
+    private static String scalarToString(Object v) {
+        if (v == null || v == JSONObject.NULL) return null;
+        if (v instanceof String) return (String) v;
+        if (v instanceof Number || v instanceof Boolean) return String.valueOf(v);
+        return null;
+    }
+
+    private static boolean truthy(Object v) {
+        if (v instanceof Boolean) return (Boolean) v;
+        if (v instanceof Number) return ((Number) v).doubleValue() != 0;
+        if (v instanceof String) {
+            String s = ((String) v).trim();
+            return "true".equalsIgnoreCase(s) || "1".equals(s) || "yes".equalsIgnoreCase(s);
+        }
+        return false;
+    }
+
+    /** 读取全部字节，跳过 UTF-8 BOM，识别 UTF-16（含无 BOM 的猜测），并去掉首尾空白。 */
+    private static String readText(InputStream in) throws IOException {
+        ByteArrayOutputStream bos = new ByteArrayOutputStream(256 * 1024);
+        byte[] buf = new byte[64 * 1024];
+        int n;
+        while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
+
+        byte[] data = bos.toByteArray();
+        int off = 0;
+        Charset charset = StandardCharsets.UTF_8;
+
+        if (data.length >= 3 && (data[0] & 0xFF) == 0xEF && (data[1] & 0xFF) == 0xBB && (data[2] & 0xFF) == 0xBF) {
+            off = 3;
+        } else if (data.length >= 2 && (data[0] & 0xFF) == 0xFF && (data[1] & 0xFF) == 0xFE) {
+            off = 2;
+            charset = StandardCharsets.UTF_16LE;
+        } else if (data.length >= 2 && (data[0] & 0xFF) == 0xFE && (data[1] & 0xFF) == 0xFF) {
+            off = 2;
+            charset = StandardCharsets.UTF_16BE;
+        } else {
+            // 无 BOM 的 UTF-16：看奇偶字节的 0x00 密度
+            int half = Math.min(data.length, 4096) / 2;
+            if (half > 0) {
+                int evenZeros = zeroCount(data, 0);
+                int oddZeros = zeroCount(data, 1);
+                if (oddZeros > half / 3 && evenZeros < half / 10) {
+                    charset = StandardCharsets.UTF_16LE;
+                } else if (evenZeros > half / 3 && oddZeros < half / 10) {
+                    charset = StandardCharsets.UTF_16BE;
+                }
             }
         }
-        reader.endObject();
-        return writeEntry(src, dst, regex, caseSensitive, out);
+
+        String s = new String(data, off, data.length - off, charset);
+        if (!s.isEmpty() && s.charAt(0) == '\uFEFF') s = s.substring(1);
+        return s.trim();
+    }
+
+    private static int zeroCount(byte[] data, int parity) {
+        int lim = Math.min(data.length, 4096);
+        int zeros = 0;
+        for (int i = parity; i < lim; i += 2) {
+            if (data[i] == 0) zeros++;
+        }
+        return zeros;
+    }
+
+    private static String describe(Object root) {
+        if (root instanceof JSONArray) {
+            JSONArray arr = (JSONArray) root;
+            StringBuilder sb = new StringBuilder("数组，共 ").append(arr.length()).append(" 项");
+            if (arr.length() > 0) {
+                Object first = arr.opt(0);
+                sb.append("，首项是").append(typeName(first));
+                if (first instanceof JSONObject) {
+                    sb.append("，键：").append(keysPreview((JSONObject) first));
+                }
+            }
+            return sb.toString();
+        }
+        if (root instanceof JSONObject) {
+            return "对象，键：" + keysPreview((JSONObject) root);
+        }
+        return typeName(root);
+    }
+
+    private static String keysPreview(JSONObject obj) {
+        if (obj.length() == 0) return "（空）";
+        StringBuilder sb = new StringBuilder();
+        Iterator<String> it = obj.keys();
+        int n = 0;
+        while (it.hasNext() && n < 6) {
+            if (n > 0) sb.append("、");
+            sb.append(it.next());
+            n++;
+        }
+        if (obj.length() > 6) sb.append("…");
+        return sb.toString();
+    }
+
+    private static String typeName(Object v) {
+        if (v == null || v == JSONObject.NULL) return "空值";
+        if (v instanceof JSONObject) return "对象";
+        if (v instanceof JSONArray) return "数组";
+        if (v instanceof String) return "字符串";
+        if (v instanceof Number) return "数字";
+        if (v instanceof Boolean) return "布尔值";
+        return v.getClass().getSimpleName();
     }
 
     private boolean writeEntry(String src, String dst, boolean regex, boolean caseSensitive, Writer out)
@@ -384,38 +500,6 @@ public class PackStore {
         sb.append("\",").append(flags).append("]\n");
         out.write(sb.toString());
         return true;
-    }
-
-    private static String readString(JsonReader reader) throws IOException {
-        JsonToken t = reader.peek();
-        switch (t) {
-            case STRING:
-                return reader.nextString();
-            case NULL:
-                reader.nextNull();
-                return null;
-            case NUMBER:
-            case BOOLEAN:
-                return reader.nextString();
-            default:
-                reader.skipValue();
-                return null;
-        }
-    }
-
-    private static boolean readBoolean(JsonReader reader) throws IOException {
-        JsonToken t = reader.peek();
-        switch (t) {
-            case BOOLEAN:
-                return reader.nextBoolean();
-            case STRING:
-                return "true".equalsIgnoreCase(reader.nextString());
-            case NUMBER:
-                return reader.nextInt() != 0;
-            default:
-                reader.skipValue();
-                return false;
-        }
     }
 
     private static void escape(String s, StringBuilder sb) {

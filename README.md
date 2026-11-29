@@ -59,6 +59,7 @@
 - `inject.js` 拉取 `/__tr/dict.json`（合并后的词典），替换 DOM 文本、`title/placeholder/alt/aria-label` 等属性，并 hook Canvas 的 `fillText / strokeText / measureText`，覆盖把对白画进 canvas 的引擎。
 - 每个文本节点记录首次原文，关闭汉化可完整还原；`/__tr/version` 每 3 秒轮询一次，改词典无需重启页面。
 - 词典来源是 MTool 导出的翻译 json：字段 `src` / `dst` / `regex` / `case_sensitive`。导入时规范化为 JSONL（`["src","dst",flags]`，bit0 = regex，bit1 = 大小写不敏感），多份叠加按导入顺序后者覆盖前者，长句优先匹配。
+- 导入会自动归一化：条目数组、`{data/translations/entries...:[...]}` 任意包装数组、`{"原文":"译文"}` 键值字典；字段别名 `original/text/ja/source` → `src`，`translated/zh/target` → `dst`；容忍 UTF-8 BOM、UTF-16 与首尾空白。运行时字典始终是统一的 `src/dst` 结构。
 - 只做显示层替换：不改游戏本体、不替换存档中的键值、不改游戏资源。
 
 ## 目录结构
