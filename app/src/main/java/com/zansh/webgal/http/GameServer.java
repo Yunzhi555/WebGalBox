@@ -6,6 +6,7 @@ import android.util.Log;
 import com.zansh.webgal.data.PackStore;
 import com.zansh.webgal.data.StateStore;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.BufferedInputStream;
@@ -23,6 +24,8 @@ import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -325,6 +328,12 @@ public class GameServer {
         if (path.equals("/__tr/state")) {
             return serveState(method, body, out, keepAlive);
         }
+        if (path.equals("/__tr/saves")) {
+            byte[] json = buildSaveIndex();
+            writeHead(out, 200, "application/json; charset=utf-8", json.length, "no-store", keepAlive, null);
+            if ("GET".equals(method)) out.write(json);
+            return keepAlive;
+        }
         if (path.equals("/__tr/selftest") || path.equals("/__tr/selftest.html")) {
             byte[] html = loadSelftestHtml();
             writeHead(out, 200, "text/html; charset=utf-8", html.length, "no-store", keepAlive, null);
@@ -361,6 +370,81 @@ public class GameServer {
         writeHead(out, 200, "application/json; charset=utf-8", data.length, "no-store", keepAlive, null);
         if ("GET".equals(method)) out.write(data);
         return keepAlive;
+    }
+
+    /**
+     * 列出游戏 save/ 下可导入的桌面存档。
+     * 桌面版（NW.js）把存档写成文件，网页运行时引擎却不读这个目录，
+     * 因此由注入脚本把这些文件搬进引擎真正使用的存储。
+     */
+    private byte[] buildSaveIndex() {
+        String engine = null;
+        if (root != null) {
+            if (new File(root, "js/rmmz_core.js").isFile()) engine = "mz";
+            else if (new File(root, "js/rpg_core.js").isFile()) engine = "mv";
+        }
+
+        JSONArray files = new JSONArray();
+        StringBuilder fp = new StringBuilder();
+        if (engine != null) {
+            String ext = "mz".equals(engine) ? ".rmmzsave" : ".rpgsave";
+            File dir = new File(root, "save");
+            File[] list = dir.listFiles();
+            if (list != null) {
+                Arrays.sort(list, new Comparator<File>() {
+                    @Override
+                    public int compare(File a, File b) {
+                        return a.getName().compareTo(b.getName());
+                    }
+                });
+                for (File f : list) {
+                    if (!f.isFile()) continue;
+                    String name = f.getName();
+                    if (!name.endsWith(ext)) continue;
+                    String slot = name.substring(0, name.length() - ext.length());
+                    if (!"global".equals(slot) && !slot.matches("file\\d+")) continue;
+                    try {
+                        JSONObject o = new JSONObject();
+                        o.put("name", name);
+                        o.put("size", f.length());
+                        o.put("mtime", f.lastModified());
+                        files.put(o);
+                        fp.append(name).append(':').append(f.length())
+                                .append(':').append(f.lastModified()).append(';');
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+        }
+
+        // MZ 的存档键是 rmmzsave.<gameId>.<slot>，gameId 写在 data/System.json
+        String gameId = "mz".equals(engine) ? readSystemGameId() : null;
+
+        JSONObject res = new JSONObject();
+        try {
+            res.put("engine", engine == null ? JSONObject.NULL : engine);
+            res.put("gameId", gameId == null ? JSONObject.NULL : gameId);
+            res.put("files", files);
+            res.put("fp", fp.toString());
+        } catch (Exception ignored) {
+        }
+        return res.toString().getBytes(StandardCharsets.UTF_8);
+    }
+
+    private String readSystemGameId() {
+        File f = new File(root, "data/System.json");
+        if (!f.isFile() || f.length() <= 0 || f.length() > 16 * 1024 * 1024) return null;
+        try {
+            String s = new String(readFile(f), StandardCharsets.UTF_8);
+            if (!s.isEmpty() && s.charAt(0) == '\uFEFF') s = s.substring(1);
+            JSONObject sys = new JSONObject(s);
+            JSONObject adv = sys.optJSONObject("advanced");
+            if (adv == null) return null;
+            String id = adv.optString("gameId", "");
+            return id.isEmpty() ? null : id;
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     private byte[] loadInjectJs() throws IOException {

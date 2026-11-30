@@ -79,6 +79,7 @@
 - 接口：`GameServer.serveState()`，`GET` 读、`POST` 写，校验 JSON 合法性。
 - 前端同步：`inject.js` 的 `restoreState()` / `snapshotState()` 与触发时机（首载、10 秒定时、`visibilitychange`、`pagehide`）。
 - 导出：`StateStore.exportTo()` + `GameActivity` 的「导出存档备份」。
+- 桌面 save/ 导入：`GameServer.buildSaveIndex()` 提供 `/__tr/saves`（引擎、`gameId`、文件列表、指纹），`inject.js` 的 `importSaveFolder()` 写入；MZ 用 localforage 写 `rmmzsave.<gameId>.<slot>` 后重载一次，MV 同步写 `localStorage["RPG <slot>"]`。改动需分别用 MV / MZ 游戏回归。
 - 雷区：不要改 `filesDir/saves/<gameId>.json` 的命名与 `gameId` 来源，否则老玩家存档找不到；不要引入依赖 `applicationId` 变化的存储路径。
 
 ## 场景 6：端口

@@ -52,6 +52,11 @@
 - `inject.js` 在页面 `<head>` 最先同步拉取一次存档，早于游戏脚本启动；之后每 10 秒、`visibilitychange`、`pagehide` 时把 `localStorage` 快照 POST 回服务端，写盘采用临时文件 + rename。
 - 切后台由内核生命周期触发落盘；覆盖安装 APK 不清 `filesDir`，所以升级内核后存档仍在。
 - 应用内可导出该游戏的存档 JSON 备份。
+- 桌面存档导入：把桌面版的 `save/` 直接放进游戏目录，启动时自动写进引擎真正使用的存储：
+  - MV：`fileN.rpgsave` / `global.rpgsave` → `localStorage["RPG fileN"]` / `["RPG global"]`，同步完成，不重载
+  - MZ：`fileN.rmmzsave` / `global.rmmzsave` → localforage 键 `rmmzsave.<gameId>.fileN`（`gameId` 取自 `data/System.json`），写入后自动重载一次
+  用「文件名 + 大小 + 修改时间」做指纹：替换文件后下次启动重新导入；文件没变时不会覆盖游戏内新存的进度。
+- 已知限制：MZ 的存档在 IndexedDB，应用内镜像（`filesDir/saves`）仍只覆盖 `localStorage`，MZ 存档切到 Gecko 内核不会自动跟随。
 
 ## 汉化机制
 

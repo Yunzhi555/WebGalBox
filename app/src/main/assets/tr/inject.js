@@ -117,6 +117,156 @@
   // 必须在游戏脚本之前完成恢复
   restoreState();
 
+  // ------------------------------------------------------------ 桌面 save/ 导入
+  //
+  // 桌面版（NW.js）把存档写在游戏目录 save/ 里；网页运行时引擎不走文件存储，
+  // 所以直接替换 save/ 不会被读到。这里在启动时把这些文件搬进引擎真正的存储：
+  //   MV -> localStorage["RPG fileN"] / ["RPG global"]
+  //   MZ -> localforage("rmmzsave.fileN" / "rmmzsave.global")，写完重载一次
+  // 用指纹避免每次启动重复导入覆盖新进度。
+  var SAVE_FP_KEY = '__gal_save_fp';
+
+  function fetchSaveList() {
+    try {
+      var x = new XMLHttpRequest();
+      x.open('GET', '/__tr/saves?ts=' + Date.now(), false);
+      x.send(null);
+      if (x.status >= 200 && x.status < 300 && x.responseText) {
+        var s = JSON.parse(x.responseText);
+        if (s && s.files && s.files.length && (s.engine === 'mv' || s.engine === 'mz')) return s;
+      }
+    } catch (e) {
+    }
+    return null;
+  }
+
+  function saveSlotName(fileName) {
+    var i = fileName.lastIndexOf('.');
+    return i > 0 ? fileName.substring(0, i) : fileName;
+  }
+
+  function fetchSaveText(fileName, sync) {
+    var x = new XMLHttpRequest();
+    x.open('GET', '/save/' + encodeURIComponent(fileName) + '?ts=' + Date.now(), !sync);
+    try {
+      x.overrideMimeType('text/plain; charset=utf-8');
+    } catch (e) {
+    }
+    if (sync) {
+      x.send(null);
+      return (x.status >= 200 && x.status < 300) ? x.responseText : null;
+    }
+    return x;
+  }
+
+  function importMvSaves(list, fp) {
+    var ok = true;
+    for (var i = 0; i < list.files.length; i++) {
+      var name = list.files[i].name;
+      var text = fetchSaveText(name, true);
+      if (text === null) {
+        ok = false;
+        continue;
+      }
+      try {
+        localStorage.setItem('RPG ' + saveSlotName(name), text);
+      } catch (e) {
+        ok = false;
+      }
+    }
+    if (ok) {
+      try {
+        localStorage.setItem(SAVE_FP_KEY, fp);
+      } catch (e) {
+      }
+      log('已从 save/ 导入 ' + list.files.length + ' 个存档');
+      flushState(true);
+    } else {
+      log('save/ 导入未完成，下次启动重试');
+    }
+  }
+
+  function importMzSaves(list, fp) {
+    var gameId = list.gameId;
+    if (!gameId) {
+      log('MZ 缺少 gameId（data/System.json），跳过 save/ 导入');
+      return;
+    }
+    var tries = 0;
+    (function waitForLocalforage() {
+      if (window.localforage) {
+        run(window.localforage);
+        return;
+      }
+      if (++tries > 200) {
+        log('未找到 localforage，跳过 save/ 导入');
+        return;
+      }
+      setTimeout(waitForLocalforage, 50);
+    })();
+
+    function run(lf) {
+      var ready = (lf.ready ? lf.ready() : Promise.resolve());
+      ready.then(function () {
+        var chain = Promise.resolve();
+        var failed = false;
+        list.files.forEach(function (f) {
+          chain = chain.then(function () {
+            return new Promise(function (resolve) {
+              var x = fetchSaveText(f.name, false);
+              x.onload = function () {
+                if (x.status < 200 || x.status >= 300) {
+                  failed = true;
+                  resolve();
+                  return;
+                }
+                lf.setItem('rmmzsave.' + gameId + '.' + saveSlotName(f.name), x.responseText).then(function () {
+                  resolve();
+                }).catch(function () {
+                  failed = true;
+                  resolve();
+                });
+              };
+              x.onerror = function () {
+                failed = true;
+                resolve();
+              };
+              x.send(null);
+            });
+          });
+        });
+        chain.then(function () {
+          if (failed) {
+            log('save/ 导入失败，下次启动重试');
+            return;
+          }
+          try {
+            localStorage.setItem(SAVE_FP_KEY, fp);
+          } catch (e) {
+          }
+          log('已从 save/ 导入 ' + list.files.length + ' 个存档，重新载入');
+          location.reload();
+        });
+      }).catch(function () {
+      });
+    }
+  }
+
+  function importSaveFolder() {
+    var list = fetchSaveList();
+    if (!list) return;
+    var fp = list.fp || '';
+    try {
+      if (localStorage.getItem(SAVE_FP_KEY) === fp) return;
+    } catch (e) {
+      return;
+    }
+    if (list.engine === 'mv') importMvSaves(list, fp);
+    else importMzSaves(list, fp);
+  }
+
+  importSaveFolder();
+
   function log() {
     if (window.console && console.log) {
       var a = ['[galTr]'];
