@@ -6,6 +6,7 @@ import android.content.SharedPreferences;
 import android.net.Uri;
 import android.util.Log;
 
+import com.zansh.webgal.model.Game;
 import com.zansh.webgal.model.Pack;
 
 import org.json.JSONArray;
@@ -28,8 +29,10 @@ import java.io.Writer;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -38,6 +41,7 @@ import java.util.concurrent.atomic.AtomicLong;
  *
  * - 导入时把 MTool 的翻译 json 规范化为 JSONL（每行 ["src","dst",flags]），
  *   flags: bit0 = regex, bit1 = 大小写不敏感（即 case_sensitive=false）。
+ * - 每个游戏一份独立字典：filesDir/tr/<gameId>/ 下各自存放 index.json、pack.jsonl、combined.json。
  * - 支持多份叠加：按导入顺序合并，后面的覆盖前面的。
  * - 只生成播放时下发给 WebView 的字典，不会触碰游戏原始文件。
  */
@@ -56,84 +60,195 @@ public class PackStore {
 
     private final Context ctx;
     private final File dir;
-    private final File indexFile;
-    private final File combinedFile;
-    private final List<Pack> packs = new ArrayList<>();
     private final SharedPreferences prefs;
     private final AtomicLong revision = new AtomicLong(1);
-
-    private long combinedRev = -1;
+    /** gameId -> 该游戏的翻译包列表（懒加载） */
+    private final Map<String, List<Pack>> gamePacks = new HashMap<>();
+    /** gameId -> 上次生成 combined.json 时的 revision */
+    private final Map<String, Long> combinedRevs = new HashMap<>();
 
     private PackStore(Context ctx) {
         this.ctx = ctx;
         dir = new File(ctx.getFilesDir(), "tr");
         if (!dir.exists()) dir.mkdirs();
-        indexFile = new File(dir, "index.json");
-        combinedFile = new File(dir, "combined.json");
         prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        loadIndex();
+        migrateLegacy();
     }
 
     // ---------------------------------------------------------------- 元数据
 
-    private synchronized void loadIndex() {
-        packs.clear();
-        if (!indexFile.exists()) return;
+    /** 只保留文件系统安全字符，gameId 本应是 UUID */
+    private static String safeGameId(String gameId) {
+        if (gameId == null || gameId.trim().isEmpty()) return "_unknown";
+        StringBuilder sb = new StringBuilder(gameId.length());
+        for (int i = 0; i < gameId.length(); i++) {
+            char c = gameId.charAt(i);
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                    || (c >= '0' && c <= '9') || c == '-' || c == '_') {
+                sb.append(c);
+            } else {
+                sb.append('_');
+            }
+        }
+        return sb.toString();
+    }
+
+    private File gameDir(String gid) {
+        File d = new File(dir, gid);
+        if (!d.exists()) //noinspection ResultOfMethodCallIgnored
+            d.mkdirs();
+        return d;
+    }
+
+    private File indexFile(String gid) {
+        return new File(gameDir(gid), "index.json");
+    }
+
+    private File packFile(String gid, String id) {
+        return new File(gameDir(gid), id + ".jsonl");
+    }
+
+    private File combinedFile(String gid) {
+        return new File(gameDir(gid), "combined.json");
+    }
+
+    private List<Pack> packsFor(String gameId) {
+        String gid = safeGameId(gameId);
+        List<Pack> list = gamePacks.get(gid);
+        if (list == null) {
+            list = new ArrayList<>();
+            readIndex(gid, list);
+            gamePacks.put(gid, list);
+        }
+        return list;
+    }
+
+    private void readIndex(String gid, List<Pack> out) {
+        File f = indexFile(gid);
+        if (!f.exists()) return;
         try {
-            RandomAccessFile raf = new RandomAccessFile(indexFile, "r");
+            RandomAccessFile raf = new RandomAccessFile(f, "r");
             byte[] data = new byte[(int) raf.length()];
             raf.readFully(data);
             raf.close();
             JSONArray arr = new JSONArray(new String(data, StandardCharsets.UTF_8));
             for (int i = 0; i < arr.length(); i++) {
                 JSONObject o = arr.optJSONObject(i);
-                if (o != null) {
-                    Pack p = Pack.fromJson(o);
-                    if (!packFile(p.id).exists()) continue;
-                    packs.add(p);
-                }
+                if (o == null) continue;
+                Pack p = Pack.fromJson(o);
+                p.gameId = gid;
+                if (!packFile(gid, p.id).exists()) continue;
+                out.add(p);
             }
         } catch (Exception e) {
-            Log.e(TAG, "load index failed", e);
+            Log.e(TAG, "load index failed: " + gid, e);
         }
     }
 
-    private synchronized void saveIndex() {
+    private void writeIndex(String gid, List<Pack> list) {
         JSONArray arr = new JSONArray();
-        for (Pack p : packs) {
+        for (Pack p : list) {
             try {
                 arr.put(p.toJson());
             } catch (Exception ignored) {
             }
         }
-        File tmp = new File(dir, "index.json.tmp");
+        File target = indexFile(gid);
+        File tmp = new File(target.getParentFile(), "index.json.tmp");
         try {
             FileOutputStream fos = new FileOutputStream(tmp);
             fos.write(arr.toString().getBytes(StandardCharsets.UTF_8));
             fos.close();
-            if (!tmp.renameTo(indexFile)) {
-                FileOutputStream direct = new FileOutputStream(indexFile);
+            if (!tmp.renameTo(target)) {
+                FileOutputStream direct = new FileOutputStream(target);
                 direct.write(arr.toString().getBytes(StandardCharsets.UTF_8));
                 direct.close();
                 tmp.delete();
             }
         } catch (IOException e) {
-            Log.e(TAG, "save index failed", e);
+            Log.e(TAG, "save index failed: " + gid, e);
         }
     }
 
-    private File packFile(String id) {
-        return new File(dir, id + ".jsonl");
+    private synchronized void saveIndex(String gameId) {
+        String gid = safeGameId(gameId);
+        writeIndex(gid, packsFor(gid));
     }
 
-    public synchronized List<Pack> list() {
-        return new ArrayList<>(packs);
+    /** 旧版是全局共用字典（tr/index.json），升级时归到最近玩过的游戏，避免丢失。 */
+    private synchronized void migrateLegacy() {
+        File oldIndex = new File(dir, "index.json");
+        if (!oldIndex.exists()) return;
+        List<Game> games = GameStore.get(ctx).list();
+        if (games.isEmpty()) return;
+
+        Game target = null;
+        for (Game g : games) {
+            if (target == null
+                    || g.lastPlayed > target.lastPlayed
+                    || (g.lastPlayed == target.lastPlayed && g.addedAt > target.addedAt)) {
+                target = g;
+            }
+        }
+        String gid = safeGameId(target.id);
+        List<Pack> list = new ArrayList<>();
+        readIndex(gid, list);
+        try {
+            RandomAccessFile raf = new RandomAccessFile(oldIndex, "r");
+            byte[] data = new byte[(int) raf.length()];
+            raf.readFully(data);
+            raf.close();
+            JSONArray arr = new JSONArray(new String(data, StandardCharsets.UTF_8));
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o == null) continue;
+                Pack p = Pack.fromJson(o);
+                p.gameId = gid;
+                File dst = packFile(gid, p.id);
+                File src = new File(dir, p.id + ".jsonl");
+                if (!dst.exists()) {
+                    if (!src.exists()) continue;
+                    if (!src.renameTo(dst)) {
+                        try {
+                            copyFile(src, dst);
+                        } catch (IOException e) {
+                            Log.e(TAG, "migrate pack failed: " + p.id, e);
+                            continue;
+                        }
+                    }
+                }
+                if (src.exists()) //noinspection ResultOfMethodCallIgnored
+                    src.delete();
+                boolean dup = false;
+                for (Pack q : list) {
+                    if (q.id.equals(p.id)) {
+                        dup = true;
+                        break;
+                    }
+                }
+                if (!dup) list.add(p);
+            }
+            writeIndex(gid, list);
+            //noinspection ResultOfMethodCallIgnored
+            oldIndex.delete();
+            //noinspection ResultOfMethodCallIgnored
+            new File(dir, "combined.json").delete();
+            //noinspection ResultOfMethodCallIgnored
+            new File(dir, "combined.json.tmp").delete();
+            Log.i(TAG, "旧版字典已迁移到游戏 " + target.name);
+        } catch (Exception e) {
+            Log.e(TAG, "migrate legacy index failed", e);
+        }
     }
 
-    public synchronized int enabledCount() {
+    public synchronized List<Pack> list(String gameId) {
+        return new ArrayList<>(packsFor(gameId));
+    }
+
+    public synchronized int enabledCount(String gameId) {
         if (!isMasterEnabled()) return 0;
         int n = 0;
-        for (Pack p : packs) if (p.enabled) n++;
+        for (Pack p : packsFor(gameId)) if (p.enabled) n++;
         return n;
     }
 
@@ -146,35 +261,36 @@ public class PackStore {
         bump();
     }
 
-    public synchronized void setEnabled(String id, boolean enabled) {
-        for (Pack p : packs) {
+    public synchronized void setEnabled(String gameId, String id, boolean enabled) {
+        for (Pack p : packsFor(gameId)) {
             if (p.id.equals(id)) {
                 p.enabled = enabled;
-                saveIndex();
+                saveIndex(gameId);
                 bump();
                 return;
             }
         }
     }
 
-    public synchronized void delete(String id) {
-        for (int i = 0; i < packs.size(); i++) {
-            if (packs.get(i).id.equals(id)) {
-                packs.remove(i);
+    public synchronized void delete(String gameId, String id) {
+        List<Pack> list = packsFor(gameId);
+        for (int i = 0; i < list.size(); i++) {
+            if (list.get(i).id.equals(id)) {
+                list.remove(i);
                 //noinspection ResultOfMethodCallIgnored
-                packFile(id).delete();
-                saveIndex();
+                packFile(safeGameId(gameId), id).delete();
+                saveIndex(gameId);
                 bump();
                 return;
             }
         }
     }
 
-    public synchronized void rename(String id, String name) {
-        for (Pack p : packs) {
+    public synchronized void rename(String gameId, String id, String name) {
+        for (Pack p : packsFor(gameId)) {
             if (p.id.equals(id)) {
                 p.name = name;
-                saveIndex();
+                saveIndex(gameId);
                 bump();
                 return;
             }
@@ -196,10 +312,11 @@ public class PackStore {
      * 数组条目、任意层包装数组、{"原文":"译文"} 字典、字段别名；
      * 容忍 UTF-8 BOM、UTF-16、首尾空白。阻塞调用，请在后台线程执行。
      */
-    public Pack importPack(ContentResolver cr, Uri uri, String displayName) throws IOException {
+    public Pack importPack(String gameId, ContentResolver cr, Uri uri, String displayName) throws IOException {
+        String gid = safeGameId(gameId);
         String id = UUID.randomUUID().toString();
-        File tmp = new File(dir, id + ".jsonl.tmp");
-        File target = packFile(id);
+        File tmp = new File(gameDir(gid), id + ".jsonl.tmp");
+        File target = packFile(gid, id);
         int count;
         long bytes;
 
@@ -234,6 +351,7 @@ public class PackStore {
 
         Pack p = new Pack();
         p.id = id;
+        p.gameId = gid;
         p.name = cleanName(displayName);
         p.count = count;
         p.bytes = bytes;
@@ -241,8 +359,8 @@ public class PackStore {
         p.importedAt = System.currentTimeMillis();
 
         synchronized (this) {
-            packs.add(p);
-            saveIndex();
+            packsFor(gid).add(p);
+            saveIndex(gid);
             bump();
         }
         return p;
@@ -536,11 +654,14 @@ public class PackStore {
     /**
      * 返回合并后的字典文件（JSON 数组）。内容随 revision 变化自动重建。
      */
-    public synchronized File getCombinedFile() {
+    public synchronized File getCombinedFile(String gameId) {
+        String gid = safeGameId(gameId);
         long rev = revision.get();
-        if (combinedRev == rev && combinedFile.exists()) return combinedFile;
+        File out = combinedFile(gid);
+        Long last = combinedRevs.get(gid);
+        if (last != null && last.longValue() == rev && out.exists()) return out;
 
-        File tmp = new File(dir, "combined.json.tmp");
+        File tmp = new File(gameDir(gid), "combined.json.tmp");
         FileOutputStream fos = null;
         Writer w = null;
         try {
@@ -549,9 +670,9 @@ public class PackStore {
             w.write('[');
             boolean first = true;
             if (isMasterEnabled()) {
-                for (Pack p : packs) {
+                for (Pack p : packsFor(gid)) {
                     if (!p.enabled) continue;
-                    if (!writePack(p, w, first)) continue;
+                    if (!writePack(gid, p, w, first)) continue;
                     first = false;
                 }
             }
@@ -559,17 +680,18 @@ public class PackStore {
             w.flush();
             w.close();
             w = null;
-            if (!tmp.renameTo(combinedFile)) {
-                combinedFile.delete();
-                if (!tmp.renameTo(combinedFile)) {
+            if (!tmp.renameTo(out)) {
+                //noinspection ResultOfMethodCallIgnored
+                out.delete();
+                if (!tmp.renameTo(out)) {
                     // 仍然失败：退化为直接覆盖写
-                    copyFile(tmp, combinedFile);
+                    copyFile(tmp, out);
                     tmp.delete();
                 }
             }
-            combinedRev = rev;
+            combinedRevs.put(gid, rev);
         } catch (IOException e) {
-            Log.e(TAG, "build combined dict failed", e);
+            Log.e(TAG, "build combined dict failed: " + gid, e);
         } finally {
             if (w != null) {
                 try {
@@ -578,12 +700,12 @@ public class PackStore {
                 }
             }
         }
-        return combinedFile;
+        return out;
     }
 
     /** @return 合法 json 只允许一个首元素，若本包没有写入任何条目返回 false */
-    private boolean writePack(Pack p, Writer w, boolean first) throws IOException {
-        File f = packFile(p.id);
+    private boolean writePack(String gid, Pack p, Writer w, boolean first) throws IOException {
+        File f = packFile(gid, p.id);
         if (!f.exists()) return false;
         BufferedReader r = new BufferedReader(new InputStreamReader(new FileInputStream(f), StandardCharsets.UTF_8), 128 * 1024);
         boolean wrote = false;

@@ -126,7 +126,7 @@ public class GameActivity extends AppCompatActivity {
         // 预热字典
         new Thread(() -> {
             try {
-                packs.getCombinedFile();
+                packs.getCombinedFile(gameId);
             } catch (Exception ignored) {
             }
         }, "tr-prewarm").start();
@@ -246,7 +246,9 @@ public class GameActivity extends AppCompatActivity {
         menu.setOnMenuItemClickListener(item -> {
             switch (item.getItemId()) {
                 case 1:
-                    startActivityForResult(new Intent(GameActivity.this, PackActivity.class), REQ_PACKS);
+                    startActivityForResult(new Intent(GameActivity.this, PackActivity.class)
+                            .putExtra(PackActivity.EXTRA_GAME_ID, gameId)
+                            .putExtra(PackActivity.EXTRA_GAME_NAME, game != null ? game.name : "内核自检"), REQ_PACKS);
                     return true;
                 case 2:
                     if (engine == null) {

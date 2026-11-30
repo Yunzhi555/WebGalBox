@@ -37,6 +37,10 @@ public class PackActivity extends AppCompatActivity {
     private static final String TAG = "PackActivity";
     private static final int REQ_IMPORT = 2001;
 
+    public static final String EXTRA_GAME_ID = "game_id";
+    public static final String EXTRA_GAME_NAME = "game_name";
+
+    private String gameId;
     private PackStore store;
     private ListView listView;
     private View emptyView;
@@ -50,6 +54,18 @@ public class PackActivity extends AppCompatActivity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_pack);
+
+        gameId = getIntent().getStringExtra(EXTRA_GAME_ID);
+        String gameName = getIntent().getStringExtra(EXTRA_GAME_NAME);
+        if (gameId == null || gameId.isEmpty()) {
+            toast("请先选择一个游戏");
+            finish();
+            return;
+        }
+        TextView title = findViewById(R.id.title);
+        TextView subtitle = findViewById(R.id.subtitle);
+        if (title != null) title.setText("汉化库 · " + (gameName == null ? "未命名游戏" : gameName));
+        if (subtitle != null) subtitle.setText("只作用于这个游戏，不会影响其他游戏");
 
         store = PackStore.get(this);
         listView = findViewById(R.id.list);
@@ -98,7 +114,7 @@ public class PackActivity extends AppCompatActivity {
 
     private void reload() {
         items.clear();
-        items.addAll(store.list());
+        items.addAll(store.list(gameId));
         adapter.notifyDataSetChanged();
         boolean empty = items.isEmpty();
         emptyView.setVisibility(empty ? View.VISIBLE : View.GONE);
@@ -151,7 +167,7 @@ public class PackActivity extends AppCompatActivity {
                         }
                     });
                     try {
-                        store.importPack(getContentResolver(), uris.get(i), displayName(uris.get(i)));
+                        store.importPack(gameId, getContentResolver(), uris.get(i), displayName(uris.get(i)));
                         ok++;
                     } catch (Exception e) {
                         Log.w(TAG, "import failed", e);
@@ -206,7 +222,7 @@ public class PackActivity extends AppCompatActivity {
                 .setMessage(p.name + "\n\n会从 App 内删除这份翻译，不影响手机里的原始 json 文件。")
                 .setNegativeButton("取消", null)
                 .setPositiveButton("删除", (dialog, which) -> {
-                    store.delete(p.id);
+                    store.delete(gameId, p.id);
                     reload();
                 })
                 .show();
@@ -255,7 +271,7 @@ public class PackActivity extends AppCompatActivity {
             sw.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
                 @Override
                 public void onCheckedChanged(android.widget.CompoundButton buttonView, boolean isChecked) {
-                    store.setEnabled(p.id, isChecked);
+                    store.setEnabled(gameId, p.id, isChecked);
                     reload();
                 }
             });
@@ -270,7 +286,7 @@ public class PackActivity extends AppCompatActivity {
             v.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View view) {
-                    store.setEnabled(p.id, !p.enabled);
+                    store.setEnabled(gameId, p.id, !p.enabled);
                     reload();
                 }
             });

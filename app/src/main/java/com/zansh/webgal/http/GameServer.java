@@ -301,7 +301,7 @@ public class GameServer {
             return keepAlive;
         }
         if (path.equals("/__tr/dict.json")) {
-            File f = packs.getCombinedFile();
+            File f = packs.getCombinedFile(gameId);
             long len = f.exists() ? f.length() : 2;
             writeHead(out, 200, "application/json; charset=utf-8", len, "no-store", keepAlive, null);
             if ("GET".equals(method)) {

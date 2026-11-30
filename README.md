@@ -16,7 +16,7 @@
 
 - 运行手机上已解压的、以 `index.html` 为入口的网页 Gal（RPG Maker MV/MZ 导出、TyranoScript 网页版、自研 HTML 视觉小说等）
 - 用成熟的文件选择器指定游戏目录或直接选中入口 html，游戏本体不复制、不修改
-- 导入 MTool 格式的翻译 json，叠加、启停、热切换
+- 导入 MTool 格式的翻译 json，叠加、启停、热切换；**每个游戏一份独立汉化库**，互不干扰
 
 **不做什么**
 
@@ -63,6 +63,7 @@
 - `GameServer` 只对 HTML 响应做注入：在 `<head>` 后插入 `<script src="/__tr/inject.js"></script>`；没有 `<head>` 时退回 `<html>` 或文档开头。文件本身不落盘修改。
 - `inject.js` 拉取 `/__tr/dict.json`（合并后的词典），替换 DOM 文本、`title/placeholder/alt/aria-label` 等属性，并 hook Canvas 的 `fillText / strokeText / measureText`，覆盖把对白画进 canvas 的引擎。
 - 每个文本节点记录首次原文，关闭汉化可完整还原；`/__tr/version` 每 3 秒轮询一次，改词典无需重启页面。
+- 汉化库按游戏隔离：`filesDir/tr/<gameId>/` 下各自存 `index.json`、`<packId>.jsonl`、`combined.json`；游戏的本地服务只下发自己那一份，导入、启停、删除都只影响当前游戏。旧版全局字典（`tr/index.json`）在升级后会自动归到最近玩过的那个游戏。
 - 词典来源是 MTool 导出的翻译 json：字段 `src` / `dst` / `regex` / `case_sensitive`。导入时规范化为 JSONL（`["src","dst",flags]`，bit0 = regex，bit1 = 大小写不敏感），多份叠加按导入顺序后者覆盖前者，长句优先匹配。
 - 导入会自动归一化：条目数组、`{data/translations/entries...:[...]}` 任意包装数组、`{"原文":"译文"}` 键值字典；字段别名 `original/text/ja/source` → `src`，`translated/zh/target` → `dst`；容忍 UTF-8 BOM、UTF-16 与首尾空白。运行时字典始终是统一的 `src/dst` 结构。
 - 只做显示层替换：不改游戏本体、不替换存档中的键值、不改游戏资源。

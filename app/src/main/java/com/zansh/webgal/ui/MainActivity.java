@@ -88,8 +88,7 @@ public class MainActivity extends AppCompatActivity {
 
         Button btnAdd = findViewById(R.id.btnAdd);
         btnAdd.setOnClickListener(v -> startAction(ACTION_ADD));
-        findViewById(R.id.btnPacks).setOnClickListener(v ->
-                startActivity(new Intent(MainActivity.this, PackActivity.class)));
+        findViewById(R.id.btnPacks).setOnClickListener(v -> chooseGameForPacks());
         findViewById(R.id.btnKernel).setOnClickListener(v ->
                 startActivity(new Intent(MainActivity.this, KernelActivity.class)));
         findViewById(R.id.btnTools).setOnClickListener(v -> startAction(ACTION_TOOLS));
@@ -428,6 +427,32 @@ public class MainActivity extends AppCompatActivity {
         p.extensions = extensions;
         p.show_hidden_files = false;
         return p;
+    }
+
+    /** 汉化库按游戏隔离，入口先让用户选游戏 */
+    private void chooseGameForPacks() {
+        List<Game> games = GameStore.get(this).list();
+        if (games.isEmpty()) {
+            toast("先添加一个游戏，再为它导入汉化");
+            return;
+        }
+        if (games.size() == 1) {
+            openPacks(games.get(0));
+            return;
+        }
+        String[] names = new String[games.size()];
+        for (int i = 0; i < games.size(); i++) names[i] = games.get(i).name;
+        new AlertDialog.Builder(this, R.style.DialogDark)
+                .setTitle("为哪个游戏管理汉化？")
+                .setItems(names, (dialog, which) -> openPacks(games.get(which)))
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void openPacks(Game g) {
+        startActivity(new Intent(this, PackActivity.class)
+                .putExtra(PackActivity.EXTRA_GAME_ID, g.id)
+                .putExtra(PackActivity.EXTRA_GAME_NAME, g.name));
     }
 
     private void toast(String s) {

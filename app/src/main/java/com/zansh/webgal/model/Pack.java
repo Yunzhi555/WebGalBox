@@ -8,6 +8,8 @@ import org.json.JSONObject;
  */
 public class Pack {
     public String id;
+    /** 所属游戏（Game.id），每个游戏一份独立字典 */
+    public String gameId;
     public String name;
     public int count;
     public long bytes;
@@ -17,6 +19,7 @@ public class Pack {
     public JSONObject toJson() throws JSONException {
         JSONObject o = new JSONObject();
         o.put("id", id);
+        o.put("gameId", gameId);
         o.put("name", name);
         o.put("count", count);
         o.put("bytes", bytes);
@@ -28,6 +31,7 @@ public class Pack {
     public static Pack fromJson(JSONObject o) {
         Pack p = new Pack();
         p.id = o.optString("id", "");
+        p.gameId = o.optString("gameId", "");
         p.name = o.optString("name", "未命名翻译");
         p.count = o.optInt("count", 0);
         p.bytes = o.optLong("bytes", 0L);
