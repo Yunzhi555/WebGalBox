@@ -131,7 +131,7 @@ public class GeckoEngine implements GameEngine {
             @Override
             public GeckoResult<Integer> onContentPermissionRequest(
                     GeckoSession s, GeckoSession.PermissionDelegate.ContentPermission permission) {
-                return GeckoResult.fromValue(GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW);
+                return GeckoResult.fromValue(GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY);
             }
 
             @Override
@@ -145,7 +145,7 @@ public class GeckoEngine implements GameEngine {
             @Override
             public void onAndroidPermissionsRequest(GeckoSession s, String[] permissions,
                                                    GeckoSession.PermissionDelegate.Callback callback) {
-                callback.grant();
+                callback.reject();
             }
         });
 

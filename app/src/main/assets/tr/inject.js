@@ -12,6 +12,17 @@
   'use strict';
   if (window.__galTr) return;
 
+  // 入口 URL 带一次性 token（换会话 Cookie）；Cookie 拿到后从地址栏去掉，避免泄漏
+  try {
+    if (window.top === window && window.location.search.indexOf('__wgb=') >= 0) {
+      var clean = new URL(window.location.href);
+      clean.searchParams.delete('__wgb');
+      history.replaceState(null, '', clean.pathname + clean.search + clean.hash);
+    }
+  } catch (e) {
+    // 跨域 iframe 等情况直接忽略
+  }
+
   var SKIP_TAGS = {
     SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEXTAREA: 1, CANVAS: 1, IFRAME: 1,
     SVG: 1, MATH: 1, CODE: 1, PRE: 1, INPUT: 1, SELECT: 1, OPTION: 1, HEAD: 1

@@ -28,9 +28,13 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.Locale;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 /**
  * 极简本地 HTTP 服务：把游戏目录当作网站根目录，以 127.0.0.1 提供访问。
@@ -55,6 +59,8 @@ public class GameServer {
     private final AssetManager assets;
     private final StateStore states;
     private final String gameId;
+    /** 每次启动随机生成；入口 URL 带 ?__wgb=<token>，通过后写入 HttpOnly Cookie */
+    private final String sessionToken = randomToken();
 
     private ServerSocket serverSocket;
     private ExecutorService pool;
@@ -77,6 +83,11 @@ public class GameServer {
         return port;
     }
 
+    /** 入口 URL 用，防止本机其他 App / 网页直连本地服务 */
+    public String token() {
+        return sessionToken;
+    }
+
     public boolean isRunning() {
         return running;
     }
@@ -97,7 +108,11 @@ public class GameServer {
         serverSocket = ss;
         port = ss.getLocalPort();
         running = true;
-        pool = Executors.newCachedThreadPool();
+        // WebView/Gecko 会保持多条 keep-alive 连接；线程太少会把后续请求堵在队列里。
+        // 这里给到 32 个并发线程、不入队，超出直接拒绝，既够用又有上限。
+        pool = new ThreadPoolExecutor(32, 32, 0L, TimeUnit.SECONDS,
+                new java.util.concurrent.SynchronousQueue<Runnable>(),
+                new ThreadPoolExecutor.AbortPolicy());
         acceptThread = new Thread(new Runnable() {
             @Override
             public void run() {
@@ -115,12 +130,17 @@ public class GameServer {
                     closeQuietly(socket);
                     break;
                 }
-                pool.execute(new Runnable() {
-                    @Override
-                    public void run() {
-                        handleSocket(socket);
-                    }
-                });
+                try {
+                    pool.execute(new Runnable() {
+                        @Override
+                        public void run() {
+                            handleSocket(socket);
+                        }
+                    });
+                } catch (RejectedExecutionException e) {
+                    // 连接数过多：直接拒绝，避免线程/内存被耗尽
+                    closeQuietly(socket);
+                }
             } catch (IOException e) {
                 if (running) Log.w(TAG, "accept failed", e);
                 break;
@@ -143,7 +163,7 @@ public class GameServer {
         BufferedInputStream in = null;
         BufferedOutputStream out = null;
         try {
-            socket.setSoTimeout(30000);
+            socket.setSoTimeout(15000);
             socket.setTcpNoDelay(true);
             in = new BufferedInputStream(socket.getInputStream(), 32 * 1024);
             out = new BufferedOutputStream(socket.getOutputStream(), 64 * 1024);
@@ -210,6 +230,20 @@ public class GameServer {
 
     private boolean handleRequest(String method, String target, Map<String, String> headers,
                                   byte[] body, OutputStream out, boolean keepAlive) throws IOException {
+        // 本地服务鉴权：只接受 127.0.0.1:<port> 的 Host，且必须带会话 Cookie 或入口 URL 里的 token。
+        // 这样本机其他 App、任意网页（含 DNS rebinding）都无法读取游戏文件/存档或写入状态。
+        if (!authorized(target, headers)) {
+            writeSimple(out, 403, "text/plain; charset=utf-8", "Forbidden", false);
+            return false;
+        }
+        if ("POST".equals(method)) {
+            String origin = headers.get("origin");
+            if (origin != null && !"null".equalsIgnoreCase(origin) && !isLocalOrigin(origin)) {
+                writeSimple(out, 403, "text/plain; charset=utf-8", "Forbidden", false);
+                return false;
+            }
+        }
+
         String rawPath = target;
         int q = rawPath.indexOf('?');
         if (q >= 0) rawPath = rawPath.substring(0, q);
@@ -296,7 +330,8 @@ public class GameServer {
                                   byte[] body, OutputStream out, boolean keepAlive) throws IOException {
         if (path.equals("/__tr/inject.js")) {
             byte[] js = loadInjectJs();
-            writeHead(out, 200, "text/javascript; charset=utf-8", js.length, "no-store", keepAlive, null);
+            writeHead(out, 200, "text/javascript; charset=utf-8", js.length, "no-store", keepAlive,
+                    authExtra(headers));
             if ("GET".equals(method)) out.write(js);
             return keepAlive;
         }
@@ -336,7 +371,8 @@ public class GameServer {
         }
         if (path.equals("/__tr/selftest") || path.equals("/__tr/selftest.html")) {
             byte[] html = loadSelftestHtml();
-            writeHead(out, 200, "text/html; charset=utf-8", html.length, "no-store", keepAlive, null);
+            writeHead(out, 200, "text/html; charset=utf-8", html.length, "no-store", keepAlive,
+                    joinExtra("Referrer-Policy: no-referrer\r\n", authExtra(headers)));
             if ("GET".equals(method)) out.write(html);
             return keepAlive;
         }
@@ -500,7 +536,8 @@ public class GameServer {
         if (Mime.isHtml(contentType) && total > 0 && total <= MAX_HTML_INJECT) {
             byte[] raw = readFile(file);
             byte[] injected = injectHtml(raw);
-            writeHead(out, 200, contentType, injected.length, "no-store", keepAlive, null);
+            writeHead(out, 200, contentType, injected.length, "no-store", keepAlive,
+                    joinExtra("Referrer-Policy: no-referrer\r\n", authExtra(headers)));
             if ("GET".equals(method)) out.write(injected);
             return keepAlive;
         }
@@ -520,7 +557,9 @@ public class GameServer {
         long start = partial ? range[0] : 0;
         long end = partial ? range[1] : total - 1;
         long length = end - start + 1;
-        String extra = partial ? "Content-Range: bytes " + start + "-" + end + "/" + total + "\r\n" : null;
+        String extra = joinExtra(
+                partial ? "Content-Range: bytes " + start + "-" + end + "/" + total + "\r\n" : null,
+                authExtra(headers));
 
         writeHead(out, partial ? 206 : 200, contentType, length, cacheControl, keepAlive, extra);
         if ("GET".equals(method)) {
@@ -670,6 +709,76 @@ public class GameServer {
         return -1;
     }
 
+    // ------------------------------------------------------------------ 鉴权
+
+    private static String randomToken() {
+        byte[] b = new byte[16];
+        new SecureRandom().nextBytes(b);
+        StringBuilder sb = new StringBuilder(32);
+        for (byte x : b) sb.append(String.format(Locale.ROOT, "%02x", x));
+        return sb.toString();
+    }
+
+    private boolean authorized(String target, Map<String, String> headers) {
+        String host = headers.get("host");
+        if (host == null) return false;
+        String h = host.trim().toLowerCase(Locale.ROOT);
+        if (!h.equals("127.0.0.1:" + port) && !h.equals("localhost:" + port)) return false;
+        if (hasSessionCookie(headers.get("cookie"))) return true;
+        String t = queryParam(target, "__wgb");
+        return t != null && constantTimeEquals(t, sessionToken);
+    }
+
+    private boolean hasSessionCookie(String cookie) {
+        if (cookie == null) return false;
+        for (String part : cookie.split(";")) {
+            int eq = part.indexOf('=');
+            if (eq <= 0) continue;
+            if (!"wgb_session".equals(part.substring(0, eq).trim())) continue;
+            return constantTimeEquals(part.substring(eq + 1).trim(), sessionToken);
+        }
+        return false;
+    }
+
+    private static boolean constantTimeEquals(String a, String b) {
+        return MessageDigest.isEqual(a.getBytes(StandardCharsets.UTF_8),
+                b.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static String queryParam(String target, String name) {
+        int q = target.indexOf('?');
+        if (q < 0) return null;
+        for (String part : target.substring(q + 1).split("&")) {
+            int eq = part.indexOf('=');
+            String key = eq < 0 ? part : part.substring(0, eq);
+            if (!name.equals(key)) continue;
+            try {
+                return eq < 0 ? "" : percentDecode(part.substring(eq + 1));
+            } catch (IllegalArgumentException e) {
+                return null;
+            }
+        }
+        return null;
+    }
+
+    private boolean isLocalOrigin(String origin) {
+        String o = origin.trim().toLowerCase(Locale.ROOT);
+        return o.equals("http://127.0.0.1:" + port) || o.equals("http://localhost:" + port);
+    }
+
+    /** 首次带 token 访问 HTML 时下发会话 Cookie，之后子资源靠 Cookie 通过鉴权 */
+    private String authExtra(Map<String, String> headers) {
+        if (hasSessionCookie(headers.get("cookie"))) return null;
+        return "Set-Cookie: wgb_session=" + sessionToken
+                + "; Path=/; HttpOnly; SameSite=Strict\r\n";
+    }
+
+    private static String joinExtra(String a, String b) {
+        if (a == null) return b;
+        if (b == null) return a;
+        return a + b;
+    }
+
     // ------------------------------------------------------------------ 基础工具
 
     private static void writeSimple(OutputStream out, int code, String contentType, String body, boolean keepAlive) throws IOException {
@@ -686,9 +795,6 @@ public class GameServer {
         sb.append("Content-Length: ").append(length).append("\r\n");
         sb.append("Accept-Ranges: bytes\r\n");
         sb.append("Cache-Control: ").append(cacheControl).append("\r\n");
-        sb.append("Access-Control-Allow-Origin: *\r\n");
-        sb.append("Access-Control-Allow-Headers: *\r\n");
-        sb.append("Access-Control-Allow-Methods: GET, HEAD, POST, OPTIONS\r\n");
         if (extra != null) sb.append(extra);
         sb.append("Connection: ").append(keepAlive ? "keep-alive" : "close").append("\r\n");
         sb.append("\r\n");
@@ -705,6 +811,8 @@ public class GameServer {
                 return "Partial Content";
             case 400:
                 return "Bad Request";
+            case 403:
+                return "Forbidden";
             case 404:
                 return "Not Found";
             case 405:

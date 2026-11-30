@@ -29,8 +29,24 @@ public class StateStore {
             dir.mkdirs();
     }
 
+    /** 只保留文件系统安全字符，避免异常 gameId 拼出目录穿越路径 */
+    private static String safeId(String gameId) {
+        if (gameId == null || gameId.trim().isEmpty()) return "_unknown";
+        StringBuilder sb = new StringBuilder(gameId.length());
+        for (int i = 0; i < gameId.length(); i++) {
+            char c = gameId.charAt(i);
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                    || (c >= '0' && c <= '9') || c == '-' || c == '_') {
+                sb.append(c);
+            } else {
+                sb.append('_');
+            }
+        }
+        return sb.toString();
+    }
+
     public File file(String gameId) {
-        return new File(dir, gameId + ".json");
+        return new File(dir, safeId(gameId) + ".json");
     }
 
     public boolean exists(String gameId) {
@@ -70,7 +86,7 @@ public class StateStore {
     public boolean write(String gameId, byte[] data) {
         if (data == null || data.length > MAX_BYTES) return false;
         File target = file(gameId);
-        File tmp = new File(dir, gameId + ".json.tmp");
+        File tmp = new File(dir, safeId(gameId) + ".json.tmp");
         try {
             FileOutputStream out = new FileOutputStream(tmp);
             try {

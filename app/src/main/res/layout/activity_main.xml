@@ -76,7 +76,7 @@
                 android:layout_marginTop="10dp"
                 android:gravity="center"
                 android:lineSpacingExtra="4dp"
-                android:text="点下面的按钮，用文件选择器选中已解压的游戏文件夹\n（勾选文件夹右侧圆圈，或直接选中入口 html）"
+                android:text="点下面的按钮选择游戏文件夹，选择页里可以搜索文件夹或 html\n（文件夹需根下含 index.html；入口不是 index.html 时直接选中该 html）"
                 android:textColor="@color/text_tertiary"
                 android:textSize="13sp" />
         </LinearLayout>
@@ -103,6 +103,14 @@
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
                 android:text="添加游戏文件夹" />
+
+            <Button
+                android:id="@+id/btnSearch"
+                style="@style/ButtonGhost"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginLeft="10dp"
+                android:text="搜索" />
 
             <Button
                 android:id="@+id/btnPacks"

@@ -53,10 +53,12 @@ public class MainActivity extends AppCompatActivity {
 
     private static final int REQ_STORAGE = 1001;
     private static final int REQ_EXPORT = 1101;
+    private static final int REQ_GAME_PICKER = 1201;
 
     private static final int ACTION_NONE = 0;
     private static final int ACTION_ADD = 1;
     private static final int ACTION_TOOLS = 2;
+    private static final int ACTION_SEARCH = 3;
 
     private int pendingAction = ACTION_NONE;
 
@@ -88,6 +90,7 @@ public class MainActivity extends AppCompatActivity {
 
         Button btnAdd = findViewById(R.id.btnAdd);
         btnAdd.setOnClickListener(v -> startAction(ACTION_ADD));
+        findViewById(R.id.btnSearch).setOnClickListener(v -> startAction(ACTION_SEARCH));
         findViewById(R.id.btnPacks).setOnClickListener(v -> chooseGameForPacks());
         findViewById(R.id.btnKernel).setOnClickListener(v ->
                 startActivity(new Intent(MainActivity.this, KernelActivity.class)));
@@ -117,6 +120,8 @@ public class MainActivity extends AppCompatActivity {
     private void performAction(int action) {
         if (action == ACTION_ADD) {
             pickGameFolder();
+        } else if (action == ACTION_SEARCH) {
+            searchGames();
         } else if (action == ACTION_TOOLS) {
             startActivity(new Intent(MainActivity.this, FileToolsActivity.class));
         }
@@ -194,58 +199,59 @@ public class MainActivity extends AppCompatActivity {
 
     // ------------------------------------------------------------------ 添加游戏
 
+    /** 自绘选择页：FilePicker 没有搜索，这里换成可搜索的 GamePickerActivity */
     private void pickGameFolder() {
-        DialogProperties p = baseProperties(DialogConfigs.FILE_AND_DIR_SELECT,
-                new File(DialogConfigs.DEFAULT_DIR), new String[]{"html", "htm", "xhtml"});
-        FilePickerDialog dialog = new FilePickerDialog(this, FilePickerSupport.context(this), p);
-        dialog.setTitle("选择游戏文件夹或入口 html");
-        dialog.setPositiveBtnName("选择");
-        dialog.setNegativeBtnName("取消");
-        dialog.setDialogSelectionListener(paths -> {
-            if (paths != null && paths.length > 0) onFolderPicked(new File(paths[0]));
-        });
-        dialog.show();
+        Intent i = new Intent(this, GamePickerActivity.class);
+        i.putExtra(GamePickerActivity.EXTRA_START_DIR, DialogConfigs.DEFAULT_DIR);
+        startActivityForResult(i, REQ_GAME_PICKER);
     }
 
-    private void onFolderPicked(File picked) {
-        // 直接选中入口 html：把它的父目录当作游戏根目录
-        if (picked.isFile()) {
-            if (!FileOps.isHtml(picked.getName())) {
-                toast("请选择 html 入口文件，或勾选游戏文件夹");
-                return;
-            }
-            File parent = picked.getParentFile();
-            if (parent == null) {
-                toast("无法读取该文件所在目录");
-                return;
-            }
-            askNameAndAdd(parent, picked.getName());
+    /** 按名称搜索已添加的游戏（不扫描存储） */
+    private void searchGames() {
+        if (items.isEmpty()) {
+            toast("游戏库还是空的，先点「添加游戏文件夹」导入游戏");
             return;
         }
-        if (!picked.isDirectory()) {
-            toast("无法读取该目录");
+        final EditText input = new EditText(this);
+        input.setInputType(InputType.TYPE_CLASS_TEXT);
+        input.setHint("已添加游戏的名称");
+        FrameLayout wrapper = new FrameLayout(this);
+        int pad = (int) (getResources().getDisplayMetrics().density * 20);
+        wrapper.setPadding(pad, pad / 2, pad, 0);
+        wrapper.addView(input);
+        new AlertDialog.Builder(this, R.style.DialogDark)
+                .setTitle("搜索已添加的游戏")
+                .setMessage("只在游戏库（" + items.size() + " 个游戏）中按名称查找")
+                .setView(wrapper)
+                .setNegativeButton("取消", null)
+                .setPositiveButton("搜索", (d, w) -> {
+                    String q = input.getText().toString().trim();
+                    if (q.isEmpty()) {
+                        toast("请输入游戏名关键字");
+                        return;
+                    }
+                    showGameMatches(q);
+                })
+                .show();
+    }
+
+    private void showGameMatches(String keyword) {
+        String q = keyword.toLowerCase(Locale.ROOT);
+        final List<Game> hits = new ArrayList<>();
+        for (Game g : items) {
+            if (g.name != null && g.name.toLowerCase(Locale.ROOT).contains(q)) hits.add(g);
+        }
+        if (hits.isEmpty()) {
+            toast("游戏库里没有名称包含「" + keyword + "」的游戏");
             return;
         }
-        File dir = picked;
-        File index = FileOps.findIndex(dir);
-        if (index != null) {
-            askNameAndAdd(dir, FileOps.relative(dir, index));
-            return;
-        }
-        final List<File> htmls = FileOps.findHtml(dir, 2);
-        if (htmls.isEmpty()) {
-            toast("该目录里没有找到 html 入口文件");
-        } else if (htmls.size() == 1) {
-            askNameAndAdd(dir, FileOps.relative(dir, htmls.get(0)));
-        } else {
-            final String[] names = new String[htmls.size()];
-            for (int i = 0; i < htmls.size(); i++) names[i] = FileOps.relative(dir, htmls.get(i));
-            new AlertDialog.Builder(this, R.style.DialogDark)
-                    .setTitle("选择入口 html")
-                    .setItems(names, (d, which) -> askNameAndAdd(dir, names[which]))
-                    .setNegativeButton("取消", null)
-                    .show();
-        }
+        String[] names = new String[hits.size()];
+        for (int i = 0; i < hits.size(); i++) names[i] = hits.get(i).name;
+        new AlertDialog.Builder(this, R.style.DialogDark)
+                .setTitle("找到 " + hits.size() + " 个游戏")
+                .setItems(names, (d, w) -> openGame(hits.get(w)))
+                .setNegativeButton("关闭", null)
+                .show();
     }
 
     private void askNameAndAdd(final File dir, final String entryPath) {
@@ -393,6 +399,12 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_GAME_PICKER && resultCode == Activity.RESULT_OK && data != null) {
+            String root = data.getStringExtra(GamePickerActivity.EXTRA_ROOT);
+            String entry = data.getStringExtra(GamePickerActivity.EXTRA_ENTRY);
+            if (root != null && entry != null) askNameAndAdd(new File(root), entry);
+            return;
+        }
         if (requestCode == REQ_EXPORT && resultCode == Activity.RESULT_OK
                 && data != null && data.getData() != null && pendingExport != null) {
             OutputStream out = null;

@@ -4,18 +4,19 @@
 
 - 双内核：A = 系统 Chromium WebView（Android System WebView），B = 随包分发的 GeckoView（版本固定）
 - 本地 HTTP 托管：每个游戏一个固定 `127.0.0.1` 端口，`localStorage` 的 origin 稳定
+- 本地服务只监听回环地址，每次启动生成一次性 token（入口 URL 换取 HttpOnly Cookie）；无 Cookie 的请求一律 403，且不发送任何 CORS 头
 - 存档落在应用私有目录，换内核、覆盖安装 APK 都还在，可导出备份
 - 汉化由本地服务在 HTML `<head>` 注入脚本完成，两种内核表现一致，游戏文件零改动
 - 只做显示层替换：不改游戏逻辑、不写回游戏目录
 
-当前版本：`2.0`（versionCode 2），`applicationId com.zansh.webgal`，仅 `arm64-v8a`，`minSdk 26`。
+当前版本：`2.2.1`（versionCode 6），`applicationId com.zansh.webgal`，仅 `arm64-v8a`，`minSdk 26`。
 
 ## 定位与边界
 
 **做什么**
 
 - 运行手机上已解压的、以 `index.html` 为入口的网页 Gal（RPG Maker MV/MZ 导出、TyranoScript 网页版、自研 HTML 视觉小说等）
-- 用成熟的文件选择器指定游戏目录或直接选中入口 html，游戏本体不复制、不修改
+- 用内置的文件选择页指定游戏目录或直接选中入口 html，选择页支持在当前目录递归搜索文件夹 / html；游戏本体不复制、不修改
 - 导入 MTool 格式的翻译 json，叠加、启停、热切换；**每个游戏一份独立汉化库**，互不干扰
 
 **不做什么**
@@ -46,7 +47,7 @@
 |---|---|
 | 游戏库 | `filesDir/games.json`（每条含 `rootPath`、`entryPath`、固定 `port`） |
 | 存档镜像 | `filesDir/saves/<gameId>.json`，内含 `{"t": 时间戳, "ls": {localStorage 键值}}` |
-| 读取/写入 | `GET/POST http://127.0.0.1:<port>/__tr/state` |
+| 读取/写入 | `GET/POST http://127.0.0.1:<port>/__tr/state`（需入口会话 Cookie） |
 
 - 端口按 `rootPath + entryPath` 的哈希固定到 `8800–8979`，库内自动避让冲突；同一游戏每次都是同一 origin，`localStorage` 才认得出旧档。
 - `inject.js` 在页面 `<head>` 最先同步拉取一次存档，早于游戏脚本启动；之后每 10 秒、`visibilitychange`、`pagehide` 时把 `localStorage` 快照 POST 回服务端，写盘采用临时文件 + rename。
@@ -72,7 +73,8 @@
 
 ```
 app/src/main/java/com/zansh/webgal/
-├── ui/          MainActivity（游戏库/添加/菜单）
+├── ui/          MainActivity（游戏库/添加/搜索/菜单）
+│                GamePickerActivity（带搜索的文件选择页）
 │                GameActivity（双内核容器、菜单、自检、导出）
 │                KernelActivity（模式切换、WebView 版本与更新入口）
 │                PackActivity（汉化包管理）、FileToolsActivity（文件工具）
@@ -121,7 +123,8 @@ docs/                   开发与维护文档、第三方组件说明
 - [ ] 导入新词典后不重启页面，3–5 秒内生效；关闭汉化可还原原文
 - [ ] Gecko 模式下音频/视频可拖动（Range 206）、全屏可进入退出
 - [ ] 系统 WebView 模式同样通过 `/__tr/selftest` 自检
-- [ ] 首页 FilePicker 能选中文件夹，也能直接选中入口 html
+- [ ] 添加游戏的选择页能进入文件夹、直接选中入口 html，并能按名称搜索文件夹 / html
+- [ ] 首页「搜索」只过滤已添加的游戏名，点击结果能打开游戏
 - [ ] APK 仅含 `lib/arm64-v8a/`，无其他 ABI
 
 ## 文档

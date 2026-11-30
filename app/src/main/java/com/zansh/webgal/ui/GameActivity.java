@@ -220,10 +220,12 @@ public class GameActivity extends AppCompatActivity {
     private void loadGame() {
         if (server == null || engine == null) return;
         String url;
+        String base = "http://127.0.0.1:" + server.port();
+        String token = server.token();
         if (selftest) {
-            url = "http://127.0.0.1:" + server.port() + "/__tr/selftest";
+            url = base + "/__tr/selftest?__wgb=" + token;
         } else {
-            url = "http://127.0.0.1:" + server.port() + "/" + encodePath(game.entryPath);
+            url = base + "/" + encodePath(game.entryPath) + "?__wgb=" + token;
         }
         Log.i(TAG, "load " + url);
         engine.load(url);

@@ -15,7 +15,8 @@
 
 | 文件 | 职责 | 改动注意 |
 |---|---|---|
-| `app/src/main/java/com/zansh/webgal/ui/MainActivity.java` | 游戏库、FilePicker 添加游戏、菜单、导出 | 添加游戏入口、权限检查都在这里 |
+| `app/src/main/java/com/zansh/webgal/ui/MainActivity.java` | 游戏库、添加游戏、搜索已添加游戏、菜单、导出 | 添加游戏入口、权限检查都在这里 |
+| `.../ui/GamePickerActivity.java` | 添加游戏的文件选择页（目录浏览 + 递归搜索，返回根目录与入口） | 目录必须是游戏根（根下含 `index.html`）或直接选中入口 html |
 | `.../ui/GameActivity.java` | 双内核容器、启动本地服务、菜单（切内核/自检/导出） | 启动顺序：服务 → 内核；`onPause` 通知内核 |
 | `.../ui/KernelActivity.java` | 模式切换、WebView 版本展示与更新入口、Gecko 版本检查 | 只做检查与跳转，不做内核热替换 |
 | `.../ui/PackActivity.java` | 单个游戏的汉化包导入/启停/删除/改名 | 必须带 `EXTRA_GAME_ID`；导入走 `PackStore.importPack(gameId, ...)` |
@@ -73,6 +74,7 @@
 - MTool 字段：`PackStore.writeEntry()` 负责 `regex`/`case_sensitive` → flags 的映射；长句优先由前端按长度排序实现。
 - 每个游戏独立：存储为 `filesDir/tr/<gameId>/index.json`、`<packId>.jsonl`、`combined.json`；`/__tr/dict.json` 只读当前 `GameServer` 对应 `gameId` 的那份。新增读写入口时必须带 `gameId`，不要退回全局目录。
 - 入口：首页「汉化库」在多个游戏时先弹窗选游戏（`MainActivity.chooseGameForPacks()`）；游戏内菜单直接带当前 `gameId` 打开。
+- 本地服务鉴权：`GameServer` 构造时生成随机 token，`GameActivity.loadGame()` 把 `?__wgb=<token>` 拼进入口 URL；首次 HTML 响应下发 HttpOnly + SameSite=Strict Cookie，之后所有请求（含 `/__tr/*` 和静态资源）都要带 Cookie，Host 必须是 `127.0.0.1:<port>`。新增入口或内部接口不需要额外处理，但不要自行删除这层校验，也不要恢复 `Access-Control-Allow-Origin`。
 - 原则：只改显示层，绝不修改游戏文件或存档键值；两内核共用同一套注入。
 
 ## 场景 5：改存档

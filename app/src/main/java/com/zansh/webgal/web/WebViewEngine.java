@@ -51,7 +51,9 @@ public class WebViewEngine implements GameEngine {
     }
 
     private void create() {
-        WebView.setWebContentsDebuggingEnabled(true);
+        if (com.zansh.webgal.BuildConfig.DEBUG) {
+            WebView.setWebContentsDebuggingEnabled(true);
+        }
         webView = new WebView(activity);
         webView.setBackgroundColor(Color.BLACK);
         webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
