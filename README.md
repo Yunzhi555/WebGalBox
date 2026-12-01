@@ -131,5 +131,6 @@ docs/                   开发与维护文档、第三方组件说明
 
 ## 文档
 
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)：分层、启动时序、安全模型、存储布局、汉化管线
 - [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)：加功能、换内核版本该动哪些文件
 - [docs/THIRD_PARTY.md](docs/THIRD_PARTY.md)：开源组件与协议标注
