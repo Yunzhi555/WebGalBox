@@ -35,7 +35,7 @@
   var outputs = new WeakMap();    // 文本节点 -> 我们最后一次写进去的译文
   var attrs = new WeakMap();      // 元素 -> { attr: [原文, 最后输出] }
   var observer = null;
-  var framesSeen = [];
+  var framesSeen = new WeakSet();
 
   // ------------------------------------------------------------ 存档镜像
   //
@@ -324,15 +324,20 @@
         }
         continue;
       }
-      if (flags & 2) d.exactCI.set(src.toLowerCase(), dst);
+      var key = normKey(src);
+      if (flags & 2) d.exactCI.set(key.toLowerCase(), dst);
       else {
-        d.exact.set(src, dst);
+        d.exact.set(key, dst);
         // 原文里有换行/连续空格时，额外登记一个规范化别名，
         // 方便引擎把台词拆成多行后仍能整句命中
-        var flat = src.replace(/\s+/g, ' ').trim();
-        if (flat !== src && flat) d.exact.set(flat, dst);
+        var flat = normKey(src.replace(/\s+/g, ' ').trim());
+        if (flat !== key && flat) d.exact.set(flat, dst);
       }
-      if (src.length >= 2) addBucket(d.buckets, src, dst, (flags & 2) !== 0);
+      // 只有纯 ASCII 原文才做片段替换：日文/中文没有词边界，短词在长句里
+      // 会被无差别替换（如「はい」出现在「おはいり」中），整句匹配更安全
+      if (src.length >= 2 && /^[\x00-\x7F]+$/.test(src)) {
+        addBucket(d.buckets, src, dst, (flags & 2) !== 0);
+      }
     }
     d.buckets.forEach(function (arr) {
       arr.sort(function (a, b) { return b[0].length - a[0].length; });
@@ -340,12 +345,37 @@
     return d;
   }
 
+  /** 匹配用的规范化：全角/半角、假名组合、波浪线统一，避免差一个字符就漏翻 */
+  function normKey(s) {
+    if (!s) return s;
+    var t = s;
+    if (t.indexOf('\uFF5E') >= 0) t = t.replace(/\uFF5E/g, '\u301C');
+    try {
+      t = t.normalize('NFKC');
+    } catch (e) {
+    }
+    return t;
+  }
+
   function exactLookup(s) {
     var v = dict.exact.get(s);
     if (v !== undefined) return v;
+    var n = s;
+    // 纯 ASCII 不需要规范化，跳过可以省掉高频 fillText 的开销
+    if (/[\u0080-\uFFFF]/.test(s)) {
+      n = normKey(s);
+      if (n !== s) {
+        v = dict.exact.get(n);
+        if (v !== undefined) return v;
+      }
+    }
     if (dict.exactCI.size) {
-      v = dict.exactCI.get(s.toLowerCase());
+      v = dict.exactCI.get(n.toLowerCase());
       if (v !== undefined) return v;
+      if (n !== s) {
+        v = dict.exactCI.get(s.toLowerCase());
+        if (v !== undefined) return v;
+      }
     }
     return null;
   }
@@ -542,10 +572,8 @@
   }
 
   function hookFrame(frame) {
-    for (var i = 0; i < framesSeen.length; i++) {
-      if (framesSeen[i] === frame) return;
-    }
-    framesSeen.push(frame);
+    if (framesSeen.has(frame)) return;
+    framesSeen.add(frame);
     try {
       var doc = frame.contentDocument;
       if (doc && doc.documentElement) walk(doc.documentElement);
@@ -612,8 +640,9 @@
   function translateMessageText(text) {
     if (!dict || !enabled) return text;
     if (typeof text !== 'string' || !text) return text;
-    // 保留 \C[1] / \N[1] / \V[1] 这类转义码，只处理普通文本段
-    var parts = text.split(/(\\[A-Za-z]+\[[^\]]*\])/);
+    // 方括号参数码（\C[1] / \N[1]）以及 \. \! \| \> \< \^ \{ \} 这类单字符控制码；
+    // \n 故意不拆，留给整句匹配（多行句靠空白规范化命中）
+    var parts = text.split(/(\\[A-Za-z]+\[[^\]]*\]|\\[.^|!><{}])/);
     var changed = false;
     for (var i = 0; i < parts.length; i += 2) {
       var seg = parts[i];
@@ -624,7 +653,20 @@
         changed = true;
       }
     }
-    return changed ? parts.join('') : text;
+    if (changed) return parts.join('');
+    // 控制码夹在句子中间时，整句会被拆碎导致匹配失败；去掉控制码再整体试一次，
+    // 命中后把控制码放到译文前面（颜色/字号仍生效，等待类码位置略有变化）
+    if (parts.length > 1) {
+      var plain = '';
+      var codes = '';
+      for (var j = 0; j < parts.length; j++) {
+        if (j % 2 === 0) plain += parts[j];
+        else codes += parts[j];
+      }
+      var tp = translateString(plain);
+      if (tp !== plain && tp) return codes + tp;
+    }
+    return text;
   }
 
   /** 逐条翻译；重复调用时复用上一次的原文，避免把译文再当原文 */
@@ -761,7 +803,10 @@
 
   function startVersionWatch() {
     pollVersion();
-    setInterval(pollVersion, 3000);
+    setInterval(function () {
+      if (document.hidden) return;
+      pollVersion();
+    }, 3000);
   }
 
   function fetchDict() {
@@ -825,7 +870,10 @@
   hookCanvas();
   hookEngine();
   // 引擎脚本/插件在 <head> 之后才加载，轮询补挂；插件覆盖了方法也会被重新包装
-  setInterval(hookEngine, 500);
+  setInterval(function () {
+    if (document.hidden) return;
+    hookEngine();
+  }, 500);
   try {
     observer = new MutationObserver(onMutations);
     if (document.documentElement) {
@@ -842,6 +890,7 @@
   // 主动保存：切后台 / 退出 / 定时兜底
   try {
     setInterval(function () {
+      if (document.hidden) return;
       flushState(false);
     }, 10000);
     document.addEventListener('visibilitychange', function () {

@@ -63,7 +63,8 @@
 
 - `GameServer` 只对 HTML 响应做注入：在 `<head>` 后插入 `<script src="/__tr/inject.js"></script>`；没有 `<head>` 时退回 `<html>` 或文档开头。文件本身不落盘修改。
 - `inject.js` 拉取 `/__tr/dict.json`（合并后的词典），替换 DOM 文本、`title/placeholder/alt/aria-label` 等属性，并 hook Canvas 的 `fillText / strokeText / measureText`，覆盖把对白画进 canvas 的引擎。
-- 人物对白在引擎层预翻译：RPG Maker MV/MZ 会先按窗口宽度换行（甚至逐字）再绘制，逐行文本匹配不到整句。脚本挂钩 `Window_Message.startMessage` / `Game_Message.allText` / `Bitmap.drawText`，在换行前把 `$gameMessage` 的整句台词、选项与说话人名替换掉，让引擎按中文重新换行；`\C[]`、`\N[]` 等转义码原样保留。词典对含换行/连续空格的原文额外登记规范化别名，句子被拆行也能命中。
+- 匹配前做 Unicode 规范化（全角/半角、组合假名、`～`/`〜` 统一）；片段替换只对纯 ASCII 原文启用，避免日文短词在长句里被误替换。
+- 人物对白在引擎层预翻译：RPG Maker MV/MZ 会先按窗口宽度换行（甚至逐字）再绘制，逐行文本匹配不到整句。脚本挂钩 `Window_Message.startMessage` / `Game_Message.allText` / `Bitmap.drawText`，在换行前把 `$gameMessage` 的整句台词、选项与说话人名替换掉，让引擎按中文重新换行；`\C[]`、`\N[]` 等转义码原样保留，`\.`、`\!`、`\|` 等单字符控制码也能正确分段。词典对含换行/连续空格的原文额外登记规范化别名，句子被拆行也能命中。
 - 每个文本节点记录首次原文，关闭汉化可完整还原；`/__tr/version` 每 3 秒轮询一次，改词典无需重启页面。
 - 汉化库按游戏隔离：`filesDir/tr/<gameId>/` 下各自存 `index.json`、`<packId>.jsonl`、`combined.json`；游戏的本地服务只下发自己那一份，导入、启停、删除都只影响当前游戏。旧版全局字典（`tr/index.json`）在升级后会自动归到最近玩过的那个游戏。
 - 词典来源是 MTool 导出的翻译 json：字段 `src` / `dst` / `regex` / `case_sensitive`。导入时规范化为 JSONL（`["src","dst",flags]`，bit0 = regex，bit1 = 大小写不敏感），多份叠加按导入顺序后者覆盖前者，长句优先匹配。
