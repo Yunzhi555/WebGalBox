@@ -325,7 +325,13 @@
         continue;
       }
       if (flags & 2) d.exactCI.set(src.toLowerCase(), dst);
-      else d.exact.set(src, dst);
+      else {
+        d.exact.set(src, dst);
+        // 原文里有换行/连续空格时，额外登记一个规范化别名，
+        // 方便引擎把台词拆成多行后仍能整句命中
+        var flat = src.replace(/\s+/g, ' ').trim();
+        if (flat !== src && flat) d.exact.set(flat, dst);
+      }
       if (src.length >= 2) addBucket(d.buckets, src, dst, (flags & 2) !== 0);
     }
     d.buckets.forEach(function (arr) {
@@ -393,6 +399,13 @@
   function translateCore(s) {
     var v = exactLookup(s);
     if (v !== null) return v;
+
+    // 空白规范化后再试一次：引擎或插件可能把长句拆成了多行
+    var flat = s.replace(/\s+/g, ' ').trim();
+    if (flat !== s) {
+      v = exactLookup(flat);
+      if (v !== null) return v;
+    }
 
     // 多行文本按行匹配
     if (s.indexOf('\n') >= 0 && s.indexOf('\r') < 0) {
@@ -590,6 +603,115 @@
     };
   }
 
+  // ------------------------------------------------------------ 引擎层预翻译
+  //
+  // RPG Maker MV/MZ 的对白不会整段交给 canvas：引擎先按窗口宽度换行（MV 甚至逐字绘制），
+  // fillText 收到的是一行或一个字，长句永远匹配不到词典里的整句，所以只有菜单/UI 能翻。
+  // 这里在引擎绘制前，把 $gameMessage 的每条文本整体替换，换行交给引擎重新计算。
+
+  function translateMessageText(text) {
+    if (!dict || !enabled) return text;
+    if (typeof text !== 'string' || !text) return text;
+    // 保留 \C[1] / \N[1] / \V[1] 这类转义码，只处理普通文本段
+    var parts = text.split(/(\\[A-Za-z]+\[[^\]]*\])/);
+    var changed = false;
+    for (var i = 0; i < parts.length; i += 2) {
+      var seg = parts[i];
+      if (!seg) continue;
+      var t = translateString(seg);
+      if (t !== seg) {
+        parts[i] = t;
+        changed = true;
+      }
+    }
+    return changed ? parts.join('') : text;
+  }
+
+  /** 逐条翻译；重复调用时复用上一次的原文，避免把译文再当原文 */
+  function translateTextsArray(arr) {
+    var key = arr.join('\u0000');
+    var src = (arr.__galOutKey === key && arr.__galSrc) ? arr.__galSrc : arr.slice();
+    var out = [];
+    for (var i = 0; i < src.length; i++) out.push(translateMessageText(src[i]));
+    out.__galSrc = src;
+    out.__galOutKey = out.join('\u0000');
+    return out;
+  }
+
+  function translateGameMessage() {
+    var gm = window.$gameMessage;
+    if (!gm) return;
+    if (gm._texts && gm._texts.length) gm._texts = translateTextsArray(gm._texts);
+    if (gm._choices && gm._choices.length) gm._choices = translateTextsArray(gm._choices);
+    if (typeof gm._speakerName === 'string' && gm._speakerName) {
+      gm._speakerName = translateMessageText(gm._speakerName);
+    }
+  }
+
+  function wrapStartMessage() {
+    var W = window.Window_Message;
+    if (!W || !W.prototype || typeof W.prototype.startMessage !== 'function') return;
+    var cur = W.prototype.startMessage;
+    if (cur.__galWrapped) return;
+    var wrapped = function () {
+      try {
+        translateGameMessage();
+      } catch (e) {
+      }
+      return cur.apply(this, arguments);
+    };
+    wrapped.__galWrapped = true;
+    W.prototype.startMessage = wrapped;
+  }
+
+  /** MV/MZ 的 Bitmap.drawText 会拿到整段文本，在这里先翻译，交给引擎重新换行 */
+  function wrapBitmapDrawText() {
+    var B = window.Bitmap;
+    if (!B || !B.prototype || typeof B.prototype.drawText !== 'function') return;
+    var cur = B.prototype.drawText;
+    if (cur.__galWrapped) return;
+    var wrapped = function (text) {
+      try {
+        // 单字符（MV 对白逐字绘制）没有翻译价值，直接放行，避免拖慢打字机效果
+        if (enabled && dict && typeof text === 'string' && text.length > 1) {
+          var t = translateString(text);
+          if (t !== text) {
+            var args = Array.prototype.slice.call(arguments);
+            args[0] = t;
+            return cur.apply(this, args);
+          }
+        }
+      } catch (e) {
+      }
+      return cur.apply(this, arguments);
+    };
+    wrapped.__galWrapped = true;
+    B.prototype.drawText = wrapped;
+  }
+
+  /** 有些插件绕过 Window_Message 直接取 allText()，这里也保一层 */
+  function wrapAllText() {
+    var G = window.Game_Message;
+    if (!G || !G.prototype || typeof G.prototype.allText !== 'function') return;
+    var cur = G.prototype.allText;
+    if (cur.__galWrapped) return;
+    var wrapped = function () {
+      try {
+        translateGameMessage();
+      } catch (e) {
+      }
+      return cur.apply(this, arguments);
+    };
+    wrapped.__galWrapped = true;
+    G.prototype.allText = wrapped;
+  }
+
+  function hookEngine() {
+    wrapStartMessage();
+    wrapAllText();
+    wrapBitmapDrawText();
+  }
+
   // ------------------------------------------------------------ 变更监听
 
   function onMutations(records) {
@@ -701,6 +823,9 @@
   };
 
   hookCanvas();
+  hookEngine();
+  // 引擎脚本/插件在 <head> 之后才加载，轮询补挂；插件覆盖了方法也会被重新包装
+  setInterval(hookEngine, 500);
   try {
     observer = new MutationObserver(onMutations);
     if (document.documentElement) {

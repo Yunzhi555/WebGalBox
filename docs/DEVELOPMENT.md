@@ -30,7 +30,7 @@
 | `.../data/PackStore.java` | 导入归一化、按游戏分目录存储（`tr/<gameId>/`）、合并下发 | 入口 `normalizeAndWrite()`；旧版全局 `tr/index.json` 会在构造时迁移到最近玩过的游戏 |
 | `.../data/EnginePrefs.java` | 内核模式偏好 | 默认模式 = 系统 WebView |
 | `.../util/FilePickerSupport.java` | Android 13+ 媒体权限检查的 Context 包装 | FilePicker 9.2.5 在 13+ 需要它 |
-| `app/src/main/assets/tr/inject.js` | 存档恢复/同步、DOM + Canvas 汉化、词典轮询 | 不要引入依赖客户端 JS 求值的能力 |
+| `app/src/main/assets/tr/inject.js` | 存档恢复/同步、DOM + Canvas 汉化、RPG Maker 对白预翻译、词典轮询 | 不要引入依赖客户端 JS 求值的能力；对白必须在引擎换行前翻译 |
 | `app/src/main/assets/selftest.html` | 自检页（Range、存档接口、音视频 seek、全屏） | 改服务端接口后同步更新这里 |
 | `app/src/main/res/values/colors.xml` | 主题语义色（背景/卡片/描边/强调色） | 品牌色只改这一处 + 图标 |
 | `app/src/main/res/drawable-nodpi/ic_launcher_art.png` | 启动图标（自适应图标背景层） | 见下方「换图标」 |
