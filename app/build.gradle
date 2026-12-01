@@ -10,8 +10,8 @@ android {
         applicationId "com.zansh.webgal"
         minSdk 26
         targetSdk 34
-        versionCode 8
-        versionName "2.2.3"
+        versionCode 9
+        versionName "2.2.4"
 
         buildConfigField "String", "GECKOVIEW_VERSION", '"128.0.20240725162350"'
     }

@@ -17,6 +17,7 @@ import androidx.appcompat.app.AppCompatActivity;
 import com.zansh.webgal.BuildConfig;
 import com.zansh.webgal.R;
 import com.zansh.webgal.data.EnginePrefs;
+import com.zansh.webgal.web.GeckoEngine;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
@@ -69,6 +70,7 @@ public class KernelActivity extends AppCompatActivity {
         findViewById(R.id.btnSelftest).setOnClickListener(v ->
                 startActivity(new Intent(this, GameActivity.class)
                         .putExtra(GameActivity.EXTRA_SELFTEST, true)));
+        findViewById(R.id.btnFreeMemory).setOnClickListener(v -> confirmFreeMemory());
 
         showWebViewInfo();
         showGeckoInfo();
@@ -218,6 +220,28 @@ public class KernelActivity extends AppCompatActivity {
         } catch (Exception e) {
             toast("无法打开浏览器");
         }
+    }
+
+    // ------------------------------------------------------------------ 内存
+
+    private void confirmFreeMemory() {
+        boolean initialized = GeckoEngine.isRuntimeInitialized();
+        new AlertDialog.Builder(this, R.style.DialogDark)
+                .setTitle("释放内核内存")
+                .setMessage("会把常驻的自带 GeckoView 内核（内容进程、JIT 缓存）从内存中释放。\n\n"
+                        + "· 下次用模式 B 进游戏时会重新初始化，启动慢几秒\n"
+                        + "· 游戏库、存档都不受影响\n"
+                        + "· 如果游戏还在后台运行，请先退出游戏\n\n"
+                        + (initialized
+                        ? "当前检测到自带内核仍在内存中。"
+                        : "当前没有已初始化的自带内核；系统 WebView 是随游戏创建/销毁的，退出游戏后会自动释放。"))
+                .setNegativeButton("取消", null)
+                .setPositiveButton("释放", (d, w) -> {
+                    boolean had = GeckoEngine.isRuntimeInitialized();
+                    GeckoEngine.releaseSharedRuntime();
+                    toast(had ? "已释放自带内核内存" : "没有可释放的内核内存");
+                })
+                .show();
     }
 
     private void toast(String s) {

@@ -244,13 +244,29 @@ public class GeckoEngine implements GameEngine {
         if (sRuntime == null) {
             GeckoRuntimeSettings settings = new GeckoRuntimeSettings.Builder()
                     .javaScriptEnabled(true)
-                    .remoteDebuggingEnabled(true)
+                    // 远程调试只在 debug 构建开启，release 包不允许 adb 调试页面
+                    .remoteDebuggingEnabled(com.zansh.webgal.BuildConfig.DEBUG)
                     .aboutConfigEnabled(false)
                     .consoleOutput(false)
                     .build();
             sRuntime = GeckoRuntime.create(activity.getApplicationContext(), settings);
         }
         return sRuntime;
+    }
+
+    /** 释放常驻的 GeckoRuntime（需在主线程调用），下次用模式 B 时会重新初始化 */
+    public static synchronized void releaseSharedRuntime() {
+        if (sRuntime == null) return;
+        try {
+            sRuntime.shutdown();
+        } catch (Exception e) {
+            Log.w(TAG, "shutdown runtime failed", e);
+        }
+        sRuntime = null;
+    }
+
+    public static synchronized boolean isRuntimeInitialized() {
+        return sRuntime != null;
     }
 
     private static boolean isLocal(String uri) {
