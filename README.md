@@ -9,7 +9,7 @@
 - 汉化由本地服务在 HTML `<head>` 注入脚本完成，两种内核表现一致，游戏文件零改动
 - 只做显示层替换：不改游戏逻辑、不写回游戏目录
 
-当前版本：`2.2.1`（versionCode 6），`applicationId com.zansh.webgal`，仅 `arm64-v8a`，`minSdk 26`。
+当前版本：`2.2.8`（versionCode 13），`applicationId com.zansh.webgal`，仅 `arm64-v8a`，`minSdk 26`。
 
 ## 定位与边界
 
@@ -58,6 +58,7 @@
   - MZ：`fileN.rmmzsave` / `global.rmmzsave` → localforage 键 `rmmzsave.<gameId>.fileN`（`gameId` 取自 `data/System.json`），写入后自动重载一次
   用「文件名 + 大小 + 修改时间」做指纹：替换文件后下次启动重新导入；文件没变时不会覆盖游戏内新存的进度。
 - 已知限制：MZ 的存档在 IndexedDB，应用内镜像（`filesDir/saves`）仍只覆盖 `localStorage`，MZ 存档切到 Gecko 内核不会自动跟随。
+- TyranoScript 桌面版兼容（实验开关，默认关闭，位于首页「内核 / 更新」或游戏内菜单）：仅对 `/data/system/config.tjs` 的响应把 `configSave = file` 改写为 `webstorage_compress`（不修改磁盘文件），避免旧版 Tyrano 在无 Node `fs` 的浏览器环境中报「存档功能不可用」并清空存储。开启后重新进入游戏生效。
 
 ## 汉化机制
 
@@ -70,6 +71,12 @@
 - 词典来源是 MTool 导出的翻译 json：字段 `src` / `dst` / `regex` / `case_sensitive`。导入时规范化为 JSONL（`["src","dst",flags]`，bit0 = regex，bit1 = 大小写不敏感），多份叠加按导入顺序后者覆盖前者，长句优先匹配。
 - 导入会自动归一化：条目数组、`{data/translations/entries...:[...]}` 任意包装数组、`{"原文":"译文"}` 键值字典；字段别名 `original/text/ja/source` → `src`，`translated/zh/target` → `dst`；容忍 UTF-8 BOM、UTF-16 与首尾空白。运行时字典始终是统一的 `src/dst` 结构。
 - 只做显示层替换：不改游戏本体、不替换存档中的键值、不改游戏资源。
+- TyranoScript v5 对白逐字渲染成多个 `<span class="char">`，匹配按文本块进行（`.current_span` / `.chara_name_area` / `.backlog_text` 整块翻译），匹配前去 KAG 标签与 HTML 实体，原文含标记时额外登记去标记别名；该优化全局生效，不依赖 Tyrano 兼容开关。
+
+## 运行日志
+
+- 应用内「菜单 → 运行日志」可查看、一键复制或导出为 TXT（`ACTION_CREATE_DOCUMENT`，文件名 `WebGalBox-日志-<游戏名>-<时间>.txt`）。
+- 内容包含：启动参数（游戏/入口/内核/端口/兼容开关）、本地服务启动与端口、字典加载条数、引擎探测（`configSave`、`version`、`projectID`）、翻译统计（检查文本/写入译文/分组/未匹配样例）以及页面脚本错误；日志由 `inject.js` 通过 `/__tr/log` 上报到 `DiagLog`（进程内环形缓冲，最多保留若干千行）。
 
 ## 目录结构
 
@@ -106,7 +113,7 @@ docs/                   开发与维护文档、第三方组件说明
 
 - 产物：`app/build/outputs/apk/release/app-arm64-v8a-release.apk`（splits 单 ABI，文件名自带 `arm64-v8a`）
 - `local.properties` 里的 `sdk.dir` 由本机生成，不入库
-- release 目前复用 debug 签名，便于覆盖安装试用；对外分发前必须换成自己的签名，并把 keystore 放在仓库外
+- release 固定使用项目签名 `keystore/webgalbox-release.jks`（不入库，构建前放到该路径；证书 SHA-256 `f93619962857be4cdd6faabf7e5f57a4892445c5e6d5e65edd84fab1c5315782`），保证不同机器构建的包签名一致、可直接覆盖安装
 - 仓库不提交 APK 二进制（GeckoView 版本约 76 MB）；小体积「系统 WebView 备份包」（约 2.7 MB）以 Release 附件发布：https://github.com/Yunzhi555/WebGalBox/releases
 
 ## 升级自带内核

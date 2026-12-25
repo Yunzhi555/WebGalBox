@@ -111,6 +111,6 @@ adb logcat -s GameServer StateStore GameStore GeckoEngine WebViewEngine
 ## 发布前检查
 
 - [ ] `versionCode` 已递增，`versionName` 与产物一致
-- [ ] 使用正式签名；`keystore`、`keystore.properties`、`local.properties` 均不在仓库内
+- [ ] 使用固定项目签名 `keystore/webgalbox-release.jks`（不入库；`keystore.properties`、`local.properties` 也不在仓库内）
 - [ ] `./gradlew :app:assembleRelease` 通过，产物仅含 `lib/arm64-v8a/`
 - [ ] README 的验收清单在真机上过一遍
