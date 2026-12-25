@@ -3,6 +3,7 @@ package com.zansh.webgal.http;
 import android.content.res.AssetManager;
 import android.util.Log;
 
+import com.zansh.webgal.data.DiagLog;
 import com.zansh.webgal.data.PackStore;
 import com.zansh.webgal.data.StateStore;
 
@@ -35,6 +36,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * 极简本地 HTTP 服务：把游戏目录当作网站根目录，以 127.0.0.1 提供访问。
@@ -48,6 +51,9 @@ public class GameServer {
 
     private static final String TAG = "GameServer";
     private static final String INJECT_TAG = "<script src=\"/__tr/inject.js\"></script>";
+    /** TyranoScript Config.tjs 的存档方式行：;configSave = file; -> webstorage_compress */
+    private static final Pattern TYRANO_CONFIG_SAVE_RE = Pattern.compile(
+            "(?m)^(\\s*;\\s*configSave\\s*=\\s*)(?:\"file\"|'file'|file)(\\s*;?[^\\r\\n]*)$");
     private static final int MAX_HEADER_BYTES = 16 * 1024;
     private static final int MAX_HTML_INJECT = 8 * 1024 * 1024;
     private static final byte[] CRLF = {'\r', '\n'};
@@ -59,6 +65,10 @@ public class GameServer {
     private final AssetManager assets;
     private final StateStore states;
     private final String gameId;
+    /** 可选：TyranoScript 桌面版（Electron 结构）兼容垫片，默认关闭 */
+    private final boolean tyranoCompat;
+    private final DiagLog diag;
+    private volatile boolean configRewriteLogged;
     /** 每次启动随机生成；入口 URL 带 ?__wgb=<token>，通过后写入 HttpOnly Cookie */
     private final String sessionToken = randomToken();
 
@@ -71,12 +81,15 @@ public class GameServer {
     private volatile byte[] selftestHtml;
     private volatile byte[] selftestBin;
 
-    public GameServer(File root, PackStore packs, AssetManager assets, StateStore states, String gameId) {
+    public GameServer(File root, PackStore packs, AssetManager assets, StateStore states, String gameId,
+                      boolean tyranoCompat, DiagLog diag) {
         this.root = root;
         this.packs = packs;
         this.assets = assets;
         this.states = states;
         this.gameId = gameId;
+        this.tyranoCompat = tyranoCompat;
+        this.diag = diag;
     }
 
     public int port() {
@@ -120,6 +133,9 @@ public class GameServer {
             }
         }, "game-server-accept");
         acceptThread.start();
+        if (diag != null) {
+            diag.add("本地服务", "已启动 127.0.0.1:" + port + " · 兼容模式=" + (tyranoCompat ? "开" : "关"));
+        }
     }
 
     private void acceptLoop() {
@@ -335,9 +351,24 @@ public class GameServer {
             if ("GET".equals(method)) out.write(js);
             return keepAlive;
         }
-        if (path.equals("/__tr/dict.json")) {
+        if (path.equals("/__tr/log") && "POST".equals(method)) {
+            if (body == null || body.length > 256 * 1024) {
+                writeSimple(out, body == null ? 411 : 413, "text/plain; charset=utf-8", "Bad Request", keepAlive);
+                return keepAlive;
+            }
+            if (diag != null) {
+                String text = new String(body, StandardCharsets.UTF_8);
+                diag.add("页面", text);
+            }
+            writeSimple(out, 200, "text/plain; charset=utf-8", "ok", keepAlive);
+            return keepAlive;
+        }
+        if (path.equals("/__tr/dict.json") && ("GET".equals(method) || "HEAD".equals(method))) {
             File f = packs.getCombinedFile(gameId);
             long len = f.exists() ? f.length() : 2;
+            if (diag != null) {
+                diag.add("汉化", "下发字典 combined.json " + len + " 字节");
+            }
             writeHead(out, 200, "application/json; charset=utf-8", len, "no-store", keepAlive, null);
             if ("GET".equals(method)) {
                 if (f.exists()) {
@@ -532,6 +563,25 @@ public class GameServer {
         long total = file.length();
         String cacheControl = (Mime.isHtml(contentType) || Mime.isText(contentType)) ? "no-store" : "no-cache";
 
+        // Tyrano 桌面版兼容：只在响应里把 Config.tjs 的 file 存档改成浏览器可用的 webstorage_compress，
+        // 不修改磁盘上的游戏文件
+        if (tyranoCompat && isTyranoConfig(file) && total > 0 && total <= MAX_HTML_INJECT) {
+            byte[] rewritten = rewriteTyranoConfig(readFile(file));
+            if (!configRewriteLogged) {
+                configRewriteLogged = true;
+                boolean changed = rewritten.length != total;
+                if (diag != null) {
+                    diag.add("Tyrano", changed
+                            ? "Config.tjs 响应已改写：configSave=file -> webstorage_compress（未改磁盘文件）"
+                            : "Config.tjs 响应未发现 configSave=file，保持原样");
+                }
+            }
+            writeHead(out, 200, contentType, rewritten.length, "no-store", keepAlive,
+                    authExtra(headers));
+            if ("GET".equals(method)) out.write(rewritten);
+            return keepAlive;
+        }
+
         // HTML 注入：只对完整文档且体积可控的文件做
         if (Mime.isHtml(contentType) && total > 0 && total <= MAX_HTML_INJECT) {
             byte[] raw = readFile(file);
@@ -664,6 +714,24 @@ public class GameServer {
             out.write(buf, 0, n);
             if (length >= 0) left -= n;
         }
+    }
+
+    private static boolean isTyranoConfig(File file) {
+        String p = file.getAbsolutePath().replace('\\', '/').toLowerCase(Locale.ROOT);
+        return p.endsWith("/data/system/config.tjs");
+    }
+
+    /** 只改响应内容：把 Electron 的 file 存档方式改成浏览器可用的 webstorage_compress */
+    private static byte[] rewriteTyranoConfig(byte[] raw) {
+        String text = new String(raw, StandardCharsets.UTF_8);
+        boolean bom = text.startsWith("\uFEFF");
+        if (bom) text = text.substring(1);
+        Matcher m = TYRANO_CONFIG_SAVE_RE.matcher(text);
+        if (!m.find()) return raw;
+        String out = m.replaceAll("$1webstorage_compress$2");
+        if (bom) out = "\uFEFF" + out;
+        if (out.equals(new String(raw, StandardCharsets.UTF_8))) return raw;
+        return out.getBytes(StandardCharsets.UTF_8);
     }
 
     /** 在 <head> 后插入汉化脚本；缺少 head 时依次回退到 <html> 或文档开头 */

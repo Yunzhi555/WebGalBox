@@ -1,6 +1,9 @@
 package com.zansh.webgal.ui;
 
 import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
@@ -11,6 +14,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
+import android.widget.ScrollView;
 import android.widget.PopupMenu;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -22,6 +26,8 @@ import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 
 import com.zansh.webgal.R;
+import com.zansh.webgal.data.CompatPrefs;
+import com.zansh.webgal.data.DiagLog;
 import com.zansh.webgal.data.EnginePrefs;
 import com.zansh.webgal.data.GameStore;
 import com.zansh.webgal.data.PackStore;
@@ -50,6 +56,7 @@ public class GameActivity extends AppCompatActivity {
     private static final String TAG = "GameActivity";
     private static final int REQ_EXPORT = 2001;
     private static final int REQ_PACKS = 2002;
+    private static final int REQ_EXPORT_LOG = 2003;
 
     private Game game;
     private boolean selftest;
@@ -61,6 +68,7 @@ public class GameActivity extends AppCompatActivity {
     private StateStore states;
     private GameEngine engine;
 
+    private DiagLog diag;
     private FrameLayout engineHost;
     private View loading;
     private TextView loadingText;
@@ -78,6 +86,7 @@ public class GameActivity extends AppCompatActivity {
         WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
         hideSystemBars();
 
+        diag = DiagLog.get(this);
         selftest = getIntent().getBooleanExtra(EXTRA_SELFTEST, false);
         packs = PackStore.get(this);
         states = new StateStore(this);
@@ -117,8 +126,31 @@ public class GameActivity extends AppCompatActivity {
         }
 
         if (!startServer()) {
+            diag.add("启动", "本地服务启动失败：端口被占用");
             showError("无法启动本地服务（端口被占用）。\n请退出后重试。");
             return;
+        }
+
+        diag.add("启动", "游戏=" + (game != null ? game.name + " (" + game.id + ")" : "内核自检")
+                + " · 入口=" + (game != null ? game.entryPath : "__tr/selftest")
+                + " · 内核=" + EnginePrefs.displayName(this)
+                + " · TyranoCompat=" + CompatPrefs.isTyranoCompatEnabled(this)
+                + " · 端口=" + server.port());
+        try {
+            int total = 0;
+            StringBuilder sb = new StringBuilder();
+            for (com.zansh.webgal.model.Pack p : packs.list(gameId)) {
+                if (p.enabled) {
+                    total += p.count;
+                    if (sb.length() > 0) sb.append("、");
+                    sb.append(p.name).append("(").append(p.count).append("条)");
+                }
+            }
+            diag.add("汉化", "已启用汉化包 " + (sb.length() == 0 ? "无" : sb.toString())
+                    + " · 全局开关=" + (packs.isMasterEnabled() ? "开" : "关")
+                    + " · 条目合计=" + total);
+        } catch (Exception e) {
+            diag.add("汉化", "读取汉化包信息失败：" + e);
         }
 
         if (!setupEngine()) return;
@@ -143,7 +175,8 @@ public class GameActivity extends AppCompatActivity {
         }
         for (int i = 0; i < 30; i++) {
             int p = base + i;
-            GameServer s = new GameServer(root, packs, getAssets(), states, gameId);
+            GameServer s = new GameServer(root, packs, getAssets(), states, gameId,
+                    CompatPrefs.isTyranoCompatEnabled(this), diag);
             try {
                 s.start(p);
                 server = s;
@@ -179,6 +212,7 @@ public class GameActivity extends AppCompatActivity {
 
             @Override
             public void onError(String message) {
+                diag.add("引擎", "页面错误：" + message);
                 showError(message);
             }
 
@@ -243,7 +277,10 @@ public class GameActivity extends AppCompatActivity {
         if (!selftest) {
             menu.getMenu().add(0, 5, idx++, "导出存档备份");
         }
+        menu.getMenu().add(0, 9, idx++, "运行日志（复制 / 导出 TXT）");
         menu.getMenu().add(0, 6, idx++, "切换内核（重开生效）");
+        menu.getMenu().add(0, 8, idx++, "Tyrano 兼容模式：" + (CompatPrefs.isTyranoCompatEnabled(this) ? "已开启" : "已关闭")
+                + "（桌面版存档）");
         menu.getMenu().add(0, 7, idx++, "退出游戏");
         menu.setOnMenuItemClickListener(item -> {
             switch (item.getItemId()) {
@@ -276,11 +313,21 @@ public class GameActivity extends AppCompatActivity {
                 case 5:
                     exportSave();
                     return true;
+                case 9:
+                    showLogDialog();
+                    return true;
                 case 6: {
                     int current = EnginePrefs.getMode(this);
                     EnginePrefs.setMode(this, current == EnginePrefs.MODE_GECKO
                             ? EnginePrefs.MODE_WEBVIEW : EnginePrefs.MODE_GECKO);
                     toast("已切换为 " + EnginePrefs.displayName(this) + "，正在重开…");
+                    recreate();
+                    return true;
+                }
+                case 8: {
+                    boolean on = !CompatPrefs.isTyranoCompatEnabled(this);
+                    CompatPrefs.setTyranoCompatEnabled(this, on);
+                    toast(on ? "已开启 Tyrano 桌面版兼容，正在重新载入…" : "已关闭 Tyrano 兼容，正在重新载入…");
                     recreate();
                     return true;
                 }
@@ -291,6 +338,57 @@ public class GameActivity extends AppCompatActivity {
             return false;
         });
         menu.show();
+    }
+
+    private void showLogDialog() {
+        final String text = diag.dump();
+        TextView tv = new TextView(this);
+        tv.setText(text.isEmpty() ? "暂无日志" : text);
+        tv.setTextSize(11f);
+        tv.setTextColor(0xFFE8E2F5);
+        tv.setTypeface(android.graphics.Typeface.MONOSPACE);
+        tv.setTextIsSelectable(true);
+        tv.setPadding(dp(14), dp(10), dp(14), dp(10));
+
+        ScrollView sv = new ScrollView(this);
+        sv.setFillViewport(true);
+        sv.addView(tv, new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        new AlertDialog.Builder(this, R.style.DialogDark)
+                .setTitle("运行日志（" + (text.length() / 1024 + 1) + " KB）")
+                .setView(sv)
+                .setPositiveButton("复制", (d, w) -> {
+                    String latest = diag.dump();
+                    ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                    if (cm != null) {
+                        cm.setPrimaryClip(ClipData.newPlainText("WebGalBox 运行日志", latest));
+                        toast("日志已复制，可直接粘贴反馈");
+                    } else {
+                        toast("复制失败：系统剪贴板不可用");
+                    }
+                })
+                .setNeutralButton("导出 TXT", (d, w) -> exportLogTxt())
+                .setNegativeButton("关闭", null)
+                .show();
+    }
+
+    private void exportLogTxt() {
+        String name = game != null && game.name != null
+                ? game.name.replaceAll("[\\\\/:*?\"<>|]", "_") : "selftest";
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("text/plain");
+        intent.putExtra(Intent.EXTRA_TITLE, "WebGalBox-日志-" + name + "-" + System.currentTimeMillis() + ".txt");
+        try {
+            startActivityForResult(intent, REQ_EXPORT_LOG);
+        } catch (ActivityNotFoundException e) {
+            toast("系统没有可用的文件保存器");
+        }
+    }
+
+    private int dp(int v) {
+        return Math.round(v * getResources().getDisplayMetrics().density);
     }
 
     private void exportSave() {
@@ -399,6 +497,29 @@ public class GameActivity extends AppCompatActivity {
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode == REQ_EXPORT_LOG) {
+            if (resultCode == Activity.RESULT_OK && data != null && data.getData() != null) {
+                OutputStream out = null;
+                try {
+                    out = getContentResolver().openOutputStream(data.getData());
+                    if (out != null && diag.exportTo(out)) {
+                        toast("日志已导出为 TXT");
+                    } else {
+                        toast("导出失败");
+                    }
+                } catch (Exception e) {
+                    toast("导出失败：" + e.getMessage());
+                } finally {
+                    if (out != null) {
+                        try {
+                            out.close();
+                        } catch (IOException ignored) {
+                        }
+                    }
+                }
+            }
+            return;
+        }
         if (requestCode == REQ_EXPORT) {
             if (resultCode == Activity.RESULT_OK && data != null && data.getData() != null && game != null) {
                 OutputStream out = null;

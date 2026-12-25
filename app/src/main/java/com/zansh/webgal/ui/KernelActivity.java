@@ -13,9 +13,11 @@ import android.widget.TextView;
 
 import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.appcompat.widget.SwitchCompat;
 
 import com.zansh.webgal.BuildConfig;
 import com.zansh.webgal.R;
+import com.zansh.webgal.data.CompatPrefs;
 import com.zansh.webgal.data.EnginePrefs;
 import com.zansh.webgal.web.GeckoEngine;
 
@@ -71,6 +73,14 @@ public class KernelActivity extends AppCompatActivity {
                 startActivity(new Intent(this, GameActivity.class)
                         .putExtra(GameActivity.EXTRA_SELFTEST, true)));
         findViewById(R.id.btnFreeMemory).setOnClickListener(v -> confirmFreeMemory());
+
+        SwitchCompat swTyrano = findViewById(R.id.swTyranoCompat);
+        swTyrano.setChecked(CompatPrefs.isTyranoCompatEnabled(this));
+        swTyrano.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            CompatPrefs.setTyranoCompatEnabled(this, isChecked);
+            toast(isChecked ? "已开启 Tyrano 桌面版兼容，重新进入游戏生效"
+                    : "已关闭 Tyrano 桌面版兼容，重新进入游戏生效");
+        });
 
         showWebViewInfo();
         showGeckoInfo();

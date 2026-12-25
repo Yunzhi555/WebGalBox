@@ -30,6 +30,7 @@ import com.developer.filepicker.model.DialogConfigs;
 import com.developer.filepicker.model.DialogProperties;
 import com.developer.filepicker.view.FilePickerDialog;
 import com.zansh.webgal.R;
+import com.zansh.webgal.data.DiagLog;
 import com.zansh.webgal.data.EnginePrefs;
 import com.zansh.webgal.data.GameStore;
 import com.zansh.webgal.data.StateStore;
@@ -75,6 +76,7 @@ public class MainActivity extends AppCompatActivity {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
 
+        DiagLog.get(this);
         store = GameStore.get(this);
         states = new StateStore(this);
         listView = findViewById(R.id.list);

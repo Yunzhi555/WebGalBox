@@ -176,6 +176,42 @@
             </LinearLayout>
         </LinearLayout>
 
+        <!-- Tyrano 桌面版兼容（可选开关） -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:background="@drawable/bg_card"
+            android:orientation="vertical"
+            android:padding="16dp">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Tyrano 桌面版兼容（实验）"
+                android:textColor="@color/text_primary"
+                android:textSize="15sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:lineSpacingExtra="3dp"
+                android:text="给 TyranoBuilder / TyranoStudio 导出的 Electron 结构游戏补上网页存档环境：只改写网页响应里的 configSave 并注入几 KB 的轻量垫片，不改游戏文件、不增加安装包体积。开启后重新进入游戏生效；普通网页游戏不受影响，可随时关闭。"
+                android:textColor="@color/text_secondary"
+                android:textSize="13sp" />
+
+            <androidx.appcompat.widget.SwitchCompat
+                android:id="@+id/swTyranoCompat"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:text="启用 Tyrano 桌面版兼容模式"
+                android:textColor="@color/text_primary"
+                android:textSize="14sp" />
+        </LinearLayout>
+
         <Button
             android:id="@+id/btnFreeMemory"
             style="@style/ButtonGhost"
