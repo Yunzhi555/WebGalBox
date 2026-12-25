@@ -12,6 +12,88 @@
   'use strict';
   if (window.__galTr) return;
 
+  // ------------------------------------------------------------ 日志上报（仅本机）
+  // 运行时诊断：把页面内的汉化/错误信息写回本机 127.0.0.1 服务，供用户复制或导出 TXT 反馈。
+  // 不联网、不上传；队列满或定时发送。
+  var LOG_QUEUE = [];
+  var LOG_QUEUE_CHARS = 0;
+  var logFlushTimer = null;
+
+  function safeStr(v) {
+    if (typeof v === 'string') return v;
+    if (v === null || v === undefined) return String(v);
+    if (v && v.message) return String(v.message);
+    try {
+      return JSON.stringify(v);
+    } catch (e) {
+      return String(v);
+    }
+  }
+
+  function flushLogs(sync) {
+    if (!LOG_QUEUE.length) return;
+    var body = LOG_QUEUE.join('\n');
+    LOG_QUEUE = [];
+    LOG_QUEUE_CHARS = 0;
+    if (logFlushTimer) {
+      clearTimeout(logFlushTimer);
+      logFlushTimer = null;
+    }
+    try {
+      if (sync) {
+        var x = new XMLHttpRequest();
+        x.open('POST', '/__tr/log', false);
+        x.setRequestHeader('Content-Type', 'text/plain;charset=UTF-8');
+        x.send(body);
+        return;
+      }
+      if (navigator.sendBeacon) {
+        try {
+          if (navigator.sendBeacon('/__tr/log', new Blob([body], {type: 'text/plain;charset=UTF-8'}))) return;
+        } catch (e) {
+        }
+      }
+      var y = new XMLHttpRequest();
+      y.open('POST', '/__tr/log', true);
+      y.setRequestHeader('Content-Type', 'text/plain;charset=UTF-8');
+      y.send(body);
+    } catch (e) {
+    }
+  }
+
+  function queueLog(line) {
+    try {
+      line = String(line);
+      if (line.length > 1800) line = line.slice(0, 1800) + '…';
+      LOG_QUEUE.push(line);
+      LOG_QUEUE_CHARS += line.length;
+      if (LOG_QUEUE.length > 300 || LOG_QUEUE_CHARS > 24000) {
+        flushLogs(false);
+        return;
+      }
+      if (!logFlushTimer) {
+        logFlushTimer = setTimeout(function () {
+          logFlushTimer = null;
+          flushLogs(false);
+        }, 1200);
+      }
+    } catch (e) {
+    }
+  }
+
+  try {
+    window.addEventListener('error', function (ev) {
+      if (ev && (ev.message || ev.error)) {
+        queueLog('[页面异常] ' + (ev.message || safeStr(ev.error)) + ' @ ' + (ev.filename || '') + ':' + (ev.lineno || 0));
+      }
+    });
+    window.addEventListener('unhandledrejection', function (ev) {
+      var r = ev && ev.reason;
+      queueLog('[未处理异常] ' + safeStr(r));
+    });
+  } catch (e) {
+  }
+
   // 入口 URL 带一次性 token（换会话 Cookie）；Cookie 拿到后从地址栏去掉，避免泄漏
   try {
     if (window.top === window && window.location.search.indexOf('__wgb=') >= 0) {
@@ -25,7 +107,8 @@
 
   var SKIP_TAGS = {
     SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEXTAREA: 1, CANVAS: 1, IFRAME: 1,
-    SVG: 1, MATH: 1, CODE: 1, PRE: 1, INPUT: 1, SELECT: 1, OPTION: 1, HEAD: 1
+    SVG: 1, MATH: 1, CODE: 1, PRE: 1, INPUT: 1, SELECT: 1, OPTION: 1, HEAD: 1,
+    RUBY: 1, RB: 1, RT: 1, RP: 1
   };
   var ATTR_NAMES = ['title', 'placeholder', 'alt', 'aria-label'];
 
@@ -279,11 +362,14 @@
   importSaveFolder();
 
   function log() {
-    if (window.console && console.log) {
-      var a = ['[galTr]'];
-      for (var i = 0; i < arguments.length; i++) a.push(arguments[i]);
-      console.log.apply(console, a);
+    var a = [];
+    for (var i = 0; i < arguments.length; i++) a.push(safeStr(arguments[i]));
+    var line = a.join(' ');
+    try {
+      if (window.console && console.log) console.log('[galTr] ' + line);
+    } catch (e) {
     }
+    queueLog('[汉化] ' + line);
   }
 
   // ------------------------------------------------------------ 字典构建
@@ -298,13 +384,61 @@
     arr.push([src, dst, ci]);
   }
 
+  /** 把翻译包里夹带的 KAG 标签（[p]/[l]/[r]/[ruby ...] 等）或 HTML 标签/实体清掉 */
+  function cleanMarkup(s) {
+    var t = s;
+    try {
+      if (t.indexOf('[') >= 0) t = t.replace(/\[\/?[A-Za-z][^\[\]\r\n]{0,160}\]/g, '');
+      if (t.indexOf('<') >= 0) t = t.replace(/<[^>]{1,160}>/g, '');
+      if (t.indexOf('&') >= 0) {
+        t = t.replace(/&nbsp;/gi, ' ')
+          .replace(/&quot;/gi, '"')
+          .replace(/&#0*39;/g, "'")
+          .replace(/&#x0*27;/gi, "'")
+          .replace(/&lt;/gi, '<')
+          .replace(/&gt;/gi, '>')
+          .replace(/&amp;/gi, '&');
+      }
+      t = t.replace(/[ \t]+/g, ' ').replace(/^[ \t]+|[ \t]+$/g, '');
+    } catch (e) {
+    }
+    return t;
+  }
+
+  function addExact(d, src, dst, ci, alias) {
+    if (!src || !dst || src === dst) return false;
+    var key = normKey(src);
+    if (ci) {
+      var lk = key.toLowerCase();
+      if (alias && d.exactCI.has(lk)) return false;
+      d.exactCI.set(lk, dst);
+      return true;
+    }
+    var added = false;
+    if (!alias || !d.exact.has(key)) {
+      d.exact.set(key, dst);
+      added = true;
+    }
+    // 原文里有换行/连续空格时，额外登记一个规范化别名，
+    // 方便引擎把台词拆成多行后仍能整句命中
+    var flat = normKey(src.replace(/\s+/g, ' ').trim());
+    if (flat && flat !== key && (!alias || !d.exact.has(flat))) {
+      d.exact.set(flat, dst);
+      added = true;
+    }
+    return added;
+  }
+
   function buildDict(items) {
     var d = {
       exact: new Map(),
       exactCI: new Map(),
       rules: [],
       buckets: new Map(),
-      size: 0
+      size: 0,
+      aliases: 0,
+      withTags: 0,
+      samples: []
     };
     if (!items || !items.length) return d;
     for (var i = 0; i < items.length; i++) {
@@ -324,19 +458,20 @@
         }
         continue;
       }
-      var key = normKey(src);
-      if (flags & 2) d.exactCI.set(key.toLowerCase(), dst);
-      else {
-        d.exact.set(key, dst);
-        // 原文里有换行/连续空格时，额外登记一个规范化别名，
-        // 方便引擎把台词拆成多行后仍能整句命中
-        var flat = normKey(src.replace(/\s+/g, ' ').trim());
-        if (flat !== key && flat) d.exact.set(flat, dst);
+      var ci = (flags & 2) !== 0;
+      if (/\[\/?[A-Za-z]|<[A-Za-z\/]|&[a-zA-Z#0-9]+;/.test(src)) d.withTags++;
+      if (d.samples.length < 2) d.samples.push((src.length > 70 ? src.slice(0, 70) + '…' : src) + ' => ' + (dst.length > 50 ? dst.slice(0, 50) + '…' : dst));
+      addExact(d, src, dst, ci, false);
+      // 翻译包若按 .ks 原文提取，原文可能带 [p]/[l]/[r] 等标签或 HTML 实体；
+      // 额外登记去掉标记后的别名，网页里实际显示的纯文本就能命中。
+      if (/[\[<&]/.test(src)) {
+        var cleaned = cleanMarkup(src);
+        if (cleaned && cleaned !== src && addExact(d, cleaned, dst, ci, true)) d.aliases++;
       }
       // 只有纯 ASCII 原文才做片段替换：日文/中文没有词边界，短词在长句里
       // 会被无差别替换（如「はい」出现在「おはいり」中），整句匹配更安全
       if (src.length >= 2 && /^[\x00-\x7F]+$/.test(src)) {
-        addBucket(d.buckets, src, dst, (flags & 2) !== 0);
+        addBucket(d.buckets, src, dst, ci);
       }
     }
     d.buckets.forEach(function (arr) {
@@ -480,6 +615,92 @@
     return s.substring(0, start) + out + s.substring(end);
   }
 
+  // ------------------------------------------------------------ 运行统计 / 未匹配采样
+  // 只把「稳定显示但没翻出来」的日文文本记下来，方便定位是词库缺失还是匹配失败。
+  var stats = {seen: 0, writes: 0, groups: 0};
+  var statsLogged = {seen: 0, writes: 0, groups: 0};
+  var missKeys = {};
+  var missLogged = 0;
+  var missDropped = 0;
+  var MISS_MAX = 300;
+  var pendingMiss = new WeakMap();
+
+  function interestingText(s) {
+    if (!s) return false;
+    var t = String(s).replace(/\s+/g, ' ').trim();
+    if (t.length < 2 || t.length > 240) return false;
+    // 只采样含假名的文本：中文译文/原文不会命中，避免把我们自己写进去的译文当成漏翻
+    return /[\u3040-\u30ff\u31f0-\u31ff]/.test(t);
+  }
+
+  function describeNode(node) {
+    try {
+      var el = node && node.nodeType === 3 ? node.parentElement : node;
+      var parts = [];
+      var depth = 0;
+      while (el && el.nodeType === 1 && depth < 3) {
+        var s = el.nodeName.toLowerCase();
+        if (el.id) s += '#' + el.id;
+        var cls = (el.getAttribute && el.getAttribute('class') || '').trim().split(/\s+/).slice(0, 2).join('.');
+        if (cls) s += '.' + cls;
+        parts.unshift(s);
+        el = el.parentElement;
+        depth++;
+      }
+      return parts.join('>') || '?';
+    } catch (e) {
+      return '?';
+    }
+  }
+
+  function recordMiss(text, ctx) {
+    if (!dict || !enabled) return;
+    var key = String(text).replace(/\s+/g, ' ').trim();
+    if (!interestingText(key)) return;
+    if (missKeys[key]) {
+      missKeys[key]++;
+      return;
+    }
+    if (missLogged >= MISS_MAX) {
+      missDropped++;
+      return;
+    }
+    missKeys[key] = 1;
+    missLogged++;
+    log('未匹配[' + ctx + ']：' + key.slice(0, 200));
+  }
+
+  function scheduleMiss(node, text, ctx) {
+    try {
+      if (!dict || !enabled) return;
+      var key = String(text).replace(/\s+/g, ' ').trim();
+      if (!interestingText(key)) return;
+      if (missKeys[key]) {
+        missKeys[key]++;
+        return;
+      }
+      if (missLogged >= MISS_MAX) {
+        missDropped++;
+        return;
+      }
+      var prev = pendingMiss.get(node);
+      if (prev) clearTimeout(prev.timer);
+      var timer = setTimeout(function () {
+        pendingMiss.delete(node);
+        try {
+          if (!node.isConnected) return;
+          if (node.nodeValue !== text) return;
+          if (!dict || !enabled) return;
+          if (translateString(text) !== text) return;
+          recordMiss(text, ctx);
+        } catch (e) {
+        }
+      }, 450);
+      pendingMiss.set(node, {timer: timer});
+    } catch (e) {
+    }
+  }
+
   // ------------------------------------------------------------ DOM 替换
 
   function skipContext(node) {
@@ -496,6 +717,8 @@
   function applyTextNode(node) {
     var cur = node.nodeValue;
     if (cur === null || cur === undefined) return;
+    // Tyrano v5 会把对白拆成每个字一个 span.char，单个字符节点交给整句容器 applyGroup 处理
+    if (cur.length < 2) return;
     var orig = originals.get(node);
     var last = outputs.get(node);
     if (orig === undefined) {
@@ -512,10 +735,17 @@
       out = orig;
     } else {
       if (skipContext(node)) return;
+      stats.seen++;
       out = translateString(orig);
     }
     outputs.set(node, out);
-    if (out !== cur) node.nodeValue = out;
+    if (out !== cur) {
+      node.nodeValue = out;
+      if (dict && enabled && out !== orig) stats.writes++;
+    }
+    if (dict && enabled && out === orig) {
+      scheduleMiss(node, orig, describeNode(node));
+    }
   }
 
   function applyAttr(el, name) {
@@ -553,6 +783,162 @@
     }
   }
 
+  // Tyrano 的对白容器（.current_span 等）：
+  //  - v5 会把每个字包成 span.char，再按文本段包一层 span 追加进 current_span；
+  //  - v4 直接是文本 + ruby 等内联标签。
+  // 这里按「文本块」整句匹配：逐字 span 块只替换自己的那一块，不会影响同一容器里后续追加的台词。
+  var chunkOriginals = new WeakMap();
+
+  function isGroupEl(el) {
+    var tag = el.nodeName;
+    if (tag !== 'SPAN' && tag !== 'P' && tag !== 'DIV') return false;
+    var cls = el.getAttribute('class') || '';
+    return /(^|\s)(current_span|chara_name_area|backlog_text)(\s|$)/.test(cls);
+  }
+
+  /** 只允许纯排版标签，避免误伤选项/按钮/图片等交互结构 */
+  function groupSafe(el) {
+    var kids = el.querySelectorAll('*');
+    for (var i = 0; i < kids.length; i++) {
+      var k = kids[i];
+      if (!/^(RUBY|RB|RT|RP|SPAN|BR|B|I|EM|STRONG|FONT|MARK|U|S|SMALL|SUP|SUB|BIG|DEL|INS|ABBR|NOBR|WBR)$/.test(k.nodeName)) return false;
+      var kc = k.getAttribute('class') || '';
+      if (k.getAttribute('onclick') || /(^|\s)glink(\s|$)/.test(kc)) return false;
+    }
+    return true;
+  }
+
+  function groupText(el) {
+    try {
+      var clone = el.cloneNode(true);
+      var drop = clone.querySelectorAll('rt, rp, script, style');
+      for (var i = 0; i < drop.length; i++) {
+        if (drop[i].parentNode) drop[i].parentNode.removeChild(drop[i]);
+      }
+      return clone.textContent || '';
+    } catch (e) {
+      return el.textContent || '';
+    }
+  }
+
+  var pendingGroupMiss = new WeakMap();
+
+  function scheduleGroupMiss(el, text, ctx) {
+    try {
+      if (!dict || !enabled) return;
+      var key = String(text).replace(/\s+/g, ' ').trim();
+      if (!interestingText(key)) return;
+      if (missKeys[key]) {
+        missKeys[key]++;
+        return;
+      }
+      if (missLogged >= MISS_MAX) {
+        missDropped++;
+        return;
+      }
+      var prev = pendingGroupMiss.get(el);
+      if (prev) clearTimeout(prev.timer);
+      var timer = setTimeout(function () {
+        pendingGroupMiss.delete(el);
+        try {
+          if (!el.isConnected) return;
+          if (groupText(el) !== text) return;
+          if (!dict || !enabled) return;
+          if (translateString(text) !== text) return;
+          recordMiss(text, ctx);
+        } catch (e) {
+        }
+      }, 450);
+      pendingGroupMiss.set(el, {timer: timer});
+    } catch (e) {
+    }
+  }
+
+  function restoreChunk(el) {
+    var rec = chunkOriginals.get(el);
+    if (!rec) return;
+    try {
+      if (el.textContent === rec.out) el.innerHTML = rec.html;
+    } catch (e) {
+    }
+    chunkOriginals.delete(el);
+  }
+
+  /** 翻译一个文本块（整句）；el 可以是逐字 span 的外层 span，也可以是整个消息容器 */
+  function applyChunk(el, text) {
+    if (!dict) return false;
+    if (!groupSafe(el)) return false;
+    if (text === undefined || text === null) text = groupText(el);
+    if (!text || text.length < 2 || text.length > 2000) return false;
+    var out = translateString(text);
+    if (out === text || !out) {
+      scheduleGroupMiss(el, text, 'chunk:' + describeNode(el));
+      return false;
+    }
+    try {
+      chunkOriginals.set(el, {html: el.innerHTML, out: out});
+      el.textContent = out;
+      stats.writes++;
+      stats.groups++;
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function applyGroup(el) {
+    if (!dict) return false;
+    if (!enabled) {
+      restoreChunk(el);
+      var rk = el.children;
+      for (var ri = 0; ri < rk.length; ri++) restoreChunk(rk[ri]);
+      return false;
+    }
+    // 没有子元素且只有一个文本节点：普通文本节点路径会处理
+    if (el.childNodes.length <= 1 && !(el.querySelector && el.querySelector('*'))) return false;
+
+    // v5：直接子元素是包着 .char 的逐字文本块，逐块翻译，保留块之间的拼接/换行结构
+    if (el.querySelector && el.querySelector('.char')) {
+      var chunks = [];
+      var kids = el.children;
+      for (var i = 0; i < kids.length; i++) {
+        if (kids[i].querySelector && kids[i].querySelector('.char')) chunks.push(kids[i]);
+      }
+      if (chunks.length) {
+        var changed = false;
+        for (var j = 0; j < chunks.length; j++) {
+          var c = chunks[j];
+          var rec = chunkOriginals.get(c);
+          if (rec && c.textContent === rec.out) continue;
+          if (applyChunk(c, null)) changed = true;
+        }
+        if (changed) return true;
+        // 逐块都没命中时，再按整个容器整句试一次（词库若按整行、跨了内联样式标签）
+        return applyChunk(el, null);
+      }
+    }
+
+    // v4 / 普通结构（标签直接嵌在容器里，如 ruby）：整个容器当一句
+    return applyChunk(el, null);
+  }
+
+  /** 从被改动/新插入的节点向上找对白容器（.current_span 等），整句匹配一次 */
+  function tryAncestorGroup(node) {
+    try {
+      var el = node && node.nodeType === 3 ? node.parentNode : node;
+      var depth = 0;
+      while (el && el.nodeType === 1 && depth++ < 4) {
+        if (isGroupEl(el)) {
+          applyGroup(el);
+          return;
+        }
+        // 逐字文本块自身被追加/改写时，继续向上找 .current_span
+        el = el.parentNode;
+      }
+    } catch (e) {
+    }
+  }
+
   function walk(el) {
     if (!el) return;
     if (el.nodeType === 1) {
@@ -560,6 +946,7 @@
       if (el.getAttribute && el.getAttribute('translate') === 'no') return;
       if (el.isContentEditable) return;
       applyAttributes(el);
+      if (isGroupEl(el) && applyGroup(el)) return;
       if (el.nodeName === 'IFRAME') hookFrame(el);
     }
     var c = el.firstChild;
@@ -601,7 +988,24 @@
   function canvasTranslate(text) {
     if (!dict || !enabled) return null;
     if (typeof text !== 'string' || text.length === 0 || text.length > 600) return null;
-    return exactLookup(text);
+    var t = translateString(text);
+    if (t !== text) return t;
+    if (text.length >= 2) scheduleCanvasMiss(text);
+    return null;
+  }
+
+  var canvasPending = {};
+  function scheduleCanvasMiss(text) {
+    try {
+      var key = String(text).replace(/\s+/g, ' ').trim();
+      if (!interestingText(key)) return;
+      if (missKeys[key] || canvasPending[key]) return;
+      canvasPending[key] = setTimeout(function () {
+        delete canvasPending[key];
+        recordMiss(key, 'canvas');
+      }, 500);
+    } catch (e) {
+    }
   }
 
   function hookCanvas() {
@@ -761,6 +1165,7 @@
       var r = records[i];
       if (r.type === 'characterData') {
         if (r.target && r.target.nodeType === 3) applyTextNode(r.target);
+        tryAncestorGroup(r.target);
       } else if (r.type === 'childList') {
         var added = r.addedNodes;
         for (var j = 0; j < added.length; j++) {
@@ -768,6 +1173,9 @@
           if (n.nodeType === 3) applyTextNode(n);
           else if (n.nodeType === 1) walk(n);
         }
+        // Tyrano v5 逐字 span 是追加进已经存在的 .current_span 的，
+        // 新增子树里看不到容器本身，需要向上找到容器按整句翻译
+        if (added.length > 0) tryAncestorGroup(r.target);
       }
     }
   }
@@ -822,7 +1230,11 @@
           try {
             var items = JSON.parse(xhr.responseText);
             dict = buildDict(items);
-            log('字典已加载：' + dict.size + ' 条（regex ' + dict.rules.length + '）');
+            log('字典已加载：' + dict.size + ' 条（regex ' + dict.rules.length
+                + '，忽略大小写 ' + dict.exactCI.size + '，标签别名 ' + dict.aliases
+                + '，原文含标签/实体 ' + dict.withTags + '）');
+            for (var si = 0; si < dict.samples.length; si++) log('字典样例：' + dict.samples[si]);
+            if (!dict.size && items && items.length) log('字典为空：源文件有 ' + items.length + ' 项但都不符合 src/dst 结构');
           } catch (e) {
             log('字典解析失败', e);
             return;
@@ -862,8 +1274,17 @@
       return {
         loaded: !!dict,
         entries: dict ? dict.size : 0,
-        regex: dict ? dict.rules.length : 0
+        regex: dict ? dict.rules.length : 0,
+        aliases: dict ? dict.aliases : 0,
+        checked: stats.seen,
+        writes: stats.writes,
+        groups: stats.groups,
+        misses: missLogged
       };
+    },
+    flushLog: function () {
+      queueLog('[汉化] 手动刷新日志（info=' + safeStr(window.__galTr.info()) + '）');
+      flushLogs(true);
     }
   };
 
@@ -905,15 +1326,87 @@
   } catch (e) {
   }
 
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', function () {
-      fetchDict();
-      reapplyAll();
-      startVersionWatch();
-    });
-  } else {
+  var engineLogged = false;
+
+  function logEnv() {
+    try {
+      log('页面已加载：origin=' + location.origin + ' · path=' + location.pathname
+        + ' · UA=' + (navigator.userAgent || '').slice(0, 120));
+    } catch (e) {
+    }
+  }
+
+  /** Tyrano 在页面 load 之后才初始化，延迟探测再记一次引擎信息 */
+  function detectEngine(tries) {
+    if (engineLogged) return;
+    try {
+      if (window.TYRANO && TYRANO.kag) {
+        engineLogged = true;
+        var info = '检测到 Tyrano';
+        try {
+          info += ' · configSave=' + TYRANO.kag.config.configSave;
+        } catch (e) {
+        }
+        try {
+          info += ' · version=' + (TYRANO.kag.version || TYRANO.kag.config.config_version
+            || TYRANO.kag.config.version || '?');
+        } catch (e) {
+        }
+        try {
+          info += ' · projectID=' + TYRANO.kag.config.projectID;
+        } catch (e) {
+        }
+        log(info);
+        return;
+      }
+    } catch (e) {
+    }
+    if ((tries || 0) >= 12) {
+      engineLogged = true;
+      log('未检测到 Tyrano（普通网页或其他引擎）');
+      return;
+    }
+    setTimeout(function () {
+      detectEngine((tries || 0) + 1);
+    }, 500);
+  }
+
+  function startDiagWatch() {
+    setInterval(function () {
+      if (document.hidden) return;
+      if (stats.seen !== statsLogged.seen || stats.writes !== statsLogged.writes || stats.groups !== statsLogged.groups) {
+        log('统计：检查文本 ' + stats.seen + ' 次，写入译文 ' + stats.writes + ' 次（整句容器 ' + stats.groups
+          + ' 次），未匹配样例 ' + missLogged + ' 条' + (missDropped ? '（另有 ' + missDropped + ' 次重复/超限未记录）' : ''));
+        statsLogged.seen = stats.seen;
+        statsLogged.writes = stats.writes;
+        statsLogged.groups = stats.groups;
+      }
+      flushLogs(false);
+    }, 6000);
+  }
+
+  function boot() {
+    logEnv();
     fetchDict();
     reapplyAll();
     startVersionWatch();
+    startDiagWatch();
+    detectEngine(0);
+  }
+
+  try {
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState === 'hidden') flushLogs(false);
+    });
+    window.addEventListener('pagehide', function () {
+      flushLogs(false);
+    });
+  } catch (e) {
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', boot);
+  } else {
+    boot();
   }
 })();
